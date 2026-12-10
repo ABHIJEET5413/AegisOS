@@ -1,0 +1,37 @@
+# Single-container AegisOS Autonomous Engine (:9000) + War Room Dashboard (:3001)
+# Build:
+#   docker build -f Dockerfile.standalone -t aegis-os/autonomous-engine:2.0.0 .
+# Run:
+#   docker run -p 9000:9000 -p 3001:3001 \
+#     -e AEGIS_SDK_API_KEY=... -e AEGIS_ADMIN_API_KEY=... -e AEGIS_HONEYPOT_API_KEY=... \
+#     aegis-os/autonomous-engine:2.0.0
+
+FROM node:22-alpine AS dashboard-builder
+WORKDIR /ui
+COPY dashboard/package.json ./
+RUN npm install --no-audit --no-fund
+COPY dashboard ./
+RUN npm run build
+
+FROM python:3.12-slim
+WORKDIR /app
+
+RUN groupadd -r aegis && useradd -r -g aegis aegis
+
+COPY engine/requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY engine ./
+COPY --from=dashboard-builder /ui/dist ./static_dashboard
+RUN mkdir -p /app/data /app/models && chown -R aegis:aegis /app
+
+USER aegis
+ENV ENGINE_PORT=9000
+ENV DASHBOARD_PORT=3001
+ENV DASHBOARD_STATIC_DIR=/app/static_dashboard
+EXPOSE 9000 3001
+
+HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health')"
+
+CMD ["python", "standalone_runner.py"]

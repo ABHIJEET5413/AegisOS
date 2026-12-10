@@ -1,0 +1,96 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aegis-honeypot
+  namespace: aegis-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: aegis-honeypot
+  template:
+    metadata:
+      labels:
+        app: aegis-honeypot
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: honeypot
+          image: ghcr.io/aegis-os/honeypot:2.0.0
+          ports:
+            - containerPort: 5000
+          envFrom:
+            - secretRef:
+                name: aegis-credentials
+          env:
+            - name: AEGIS_ENV
+              value: "production"
+            - name: AEGIS_ENGINE_URL
+              value: "http://aegis-engine.aegis-system.svc.cluster.local:9000"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aegis-honeypot
+  namespace: aegis-system
+spec:
+  selector:
+    app: aegis-honeypot
+  ports:
+    - port: 5000
+      targetPort: 5000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aegis-dashboard
+  namespace: aegis-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: aegis-dashboard
+  template:
+    metadata:
+      labels:
+        app: aegis-dashboard
+    spec:
+      containers:
+        - name: dashboard
+          image: ghcr.io/aegis-os/dashboard:2.0.0
+          ports:
+            - containerPort: 3001
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aegis-dashboard
+  namespace: aegis-system
+spec:
+  selector:
+    app: aegis-dashboard
+  ports:
+    - port: 3001
+      targetPort: 3001

@@ -1,0 +1,161 @@
+name: aegis-os
+
+networks:
+  aegis-net:
+    name: aegis-net
+    driver: bridge
+
+services:
+  engine:
+    build:
+      context: .
+      dockerfile: engine/Dockerfile
+    image: ghcr.io/aegis-os/engine:2.0.0
+    container_name: aegis-engine
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+    environment:
+      - AEGIS_ENV=${AEGIS_ENV:-production}
+      - ENGINE_PORT=9000
+      - AEGIS_SDK_API_KEY=${AEGIS_SDK_API_KEY:?AEGIS_SDK_API_KEY must be set}
+      - AEGIS_ADMIN_API_KEY=${AEGIS_ADMIN_API_KEY:?AEGIS_ADMIN_API_KEY must be set}
+      - AEGIS_HONEYPOT_API_KEY=${AEGIS_HONEYPOT_API_KEY:?AEGIS_HONEYPOT_API_KEY must be set}
+      - AEGIS_GATEWAY_CONTROL_TOKEN=${AEGIS_GATEWAY_CONTROL_TOKEN:?AEGIS_GATEWAY_CONTROL_TOKEN must be set}
+      - AEGIS_JWT_SECRET=${AEGIS_JWT_SECRET:-}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3001}
+      - AEGIS_HONEYPOT_URL=http://honeypot:5000
+      - GATEWAY_CONTROL_URL=http://gateway:8081
+      - REDIS_URL=${REDIS_URL:-}
+      - DATABASE_URL=${DATABASE_URL:-}
+      - RETENTION_DAYS=${RETENTION_DAYS:-30}
+      - MAX_TRAFFIC_ROWS=${MAX_TRAFFIC_ROWS:-500000}
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
+      - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL:-}
+      - PAGERDUTY_ROUTING_KEY=${PAGERDUTY_ROUTING_KEY:-}
+      - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
+      - ALERT_WEBHOOK_SECRET=${ALERT_WEBHOOK_SECRET:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - engine-data:/app/data
+      - engine-models:/app/models
+    networks:
+      - aegis-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  honeypot:
+    build:
+      context: .
+      dockerfile: honeypot/Dockerfile
+    image: ghcr.io/aegis-os/honeypot:2.0.0
+    container_name: aegis-honeypot
+    restart: unless-stopped
+    expose:
+      - "5000"
+    environment:
+      - AEGIS_ENV=${AEGIS_ENV:-production}
+      - HONEYPOT_PORT=5000
+      - AEGIS_ENGINE_URL=http://engine:9000
+      - AEGIS_HONEYPOT_API_KEY=${AEGIS_HONEYPOT_API_KEY:?AEGIS_HONEYPOT_API_KEY must be set}
+    volumes:
+      - honeypot-data:/app/data
+    networks:
+      - aegis-net
+    depends_on:
+      engine:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  gateway:
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
+    image: ghcr.io/aegis-os/gateway:2.0.0
+    container_name: aegis-gateway
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    expose:
+      - "8081"
+    environment:
+      - AEGIS_ENV=${AEGIS_ENV:-production}
+      - GATEWAY_PORT=8080
+      - GATEWAY_CONTROL_PORT=8081
+      - GATEWAY_CONTROL_HOST=0.0.0.0
+      - AEGIS_GATEWAY_CONTROL_TOKEN=${AEGIS_GATEWAY_CONTROL_TOKEN:?AEGIS_GATEWAY_CONTROL_TOKEN must be set}
+      - INITIAL_UPSTREAMS=${INITIAL_UPSTREAMS:-}
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      - MAX_BODY_BYTES=${MAX_BODY_BYTES:-10485760}
+    networks:
+      - aegis-net
+    depends_on:
+      engine:
+        condition: service_healthy
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+    image: ghcr.io/aegis-os/dashboard:2.0.0
+    container_name: aegis-dashboard
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    networks:
+      - aegis-net
+    depends_on:
+      engine:
+        condition: service_healthy
+
+  # Optional HA Distributed State Profile: `docker compose --profile redis up -d`
+  redis:
+    image: redis:7.4-alpine
+    container_name: aegis-redis
+    profiles: ["redis", "ha"]
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis-data:/data
+    networks:
+      - aegis-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # Optional Production Cluster Database Profile: `docker compose --profile postgres up -d`
+  postgres:
+    image: postgres:16-alpine
+    container_name: aegis-postgres
+    profiles: ["postgres", "ha"]
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=aegisos
+      - POSTGRES_USER=aegis
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-change-me-in-production}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - aegis-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aegis -d aegisos"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  engine-data:
+  engine-models:
+  honeypot-data:
+  redis-data:
+  postgres-data:

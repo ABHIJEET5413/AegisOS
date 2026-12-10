@@ -1,0 +1,87 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aegis-engine
+  namespace: aegis-system
+  labels:
+    app: aegis-engine
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: aegis-engine
+  template:
+    metadata:
+      labels:
+        app: aegis-engine
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9000"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: aegis-engine
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: engine
+          image: ghcr.io/aegis-os/engine:2.0.0
+          ports:
+            - containerPort: 9000
+              name: http
+          envFrom:
+            - secretRef:
+                name: aegis-credentials
+          env:
+            - name: AEGIS_ENV
+              value: "production"
+            - name: AEGIS_CONFIG_FILE
+              value: "/etc/aegis/aegis.yaml"
+            - name: AEGIS_HONEYPOT_URL
+              value: "http://aegis-honeypot.aegis-system.svc.cluster.local:5000"
+            - name: GATEWAY_CONTROL_URL
+              value: "http://aegis-gateway.aegis-system.svc.cluster.local:8081"
+          volumeMounts:
+            - name: config
+              mountPath: /etc/aegis
+              readOnly: true
+            - name: data
+              mountPath: /app/data
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 9000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 9000
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+      volumes:
+        - name: config
+          configMap:
+            name: aegis-config
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aegis-engine
+  namespace: aegis-system
+spec:
+  selector:
+    app: aegis-engine
+  ports:
+    - name: http
+      port: 9000
+      targetPort: 9000

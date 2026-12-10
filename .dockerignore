@@ -1,0 +1,17 @@
+node_modules
+__pycache__
+*.pyc
+.git
+.venv
+venv
+dist
+build
+*.db
+*.db-shm
+*.db-wal
+.pytest_cache
+engine/data
+engine/models
+honeypot/data
+aegis.yaml
+.env

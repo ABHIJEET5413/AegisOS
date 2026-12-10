@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aegis-config
+  namespace: aegis-system
+data:
+  aegis.yaml: |
+    environment: production
+    security:
+      cors_origins:
+        - "http://localhost:3001"
+      jwt_ttl_seconds: 28800
+    storage:
+      retention_days: 30
+      max_traffic_rows: 500000
+    observability:
+      log_level: INFO
+      json_logs: true
+    services: {}

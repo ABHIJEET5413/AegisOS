@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+package-lock.json
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Runtime state, databases, learned per-service models
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+engine/data/
+engine/models/
+honeypot/data/
+
+# Local config & secrets
+aegis.yaml
+.env
+.env.*
+!.env.example
+
+# Logs, caches & OS files
+*.log
+.DS_Store
+Thumbs.db
+.pytest_cache/
+.coverage
+htmlcov/

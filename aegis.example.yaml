@@ -1,0 +1,100 @@
+# AegisOS Production Configuration Schema
+# Copy to aegis.yaml and reference via AEGIS_CONFIG_FILE=/etc/aegis/aegis.yaml
+
+environment: production # production | development
+
+security:
+  cors_origins:
+    - "http://localhost:3001"
+    - "https://warroom.example.com"
+  jwt_ttl_seconds: 28800 # 8 hours
+  # Keys are read from environment variables (never commit plaintext secrets):
+  #   AEGIS_SDK_API_KEY
+  #   AEGIS_ADMIN_API_KEY
+  #   AEGIS_HONEYPOT_API_KEY
+  #   AEGIS_GATEWAY_CONTROL_TOKEN
+
+storage:
+  # Leave database_url empty for embedded SQLite WAL; set postgresql://... for production clusters
+  database_url: ""
+  retention_days: 30
+  max_traffic_rows: 500000
+  prune_interval_seconds: 300
+
+redis:
+  # Optional distributed state bus (rate limits, trapped clients, HA engine pub/sub)
+  url: ""
+  key_prefix: "aegis"
+
+observability:
+  log_level: INFO
+  json_logs: true
+  otel_endpoint: "" # Optional OTLP HTTP/gRPC collector endpoint
+
+alerting:
+  min_severity: warning # info | warning | critical
+  dedup_window_seconds: 60
+  slack_webhook_url: ""
+  discord_webhook_url: ""
+  pagerduty_routing_key: ""
+  generic_webhook_url: ""
+  generic_webhook_secret: ""
+
+# Multi-service definitions: each protected backend has independent ML baselines,
+# scaling rules, health probes, governance policies, and orchestrator drivers.
+services:
+  billing-api:
+    driver: docker # docker | kubernetes | webhook | passive
+    mode: autonomous # autonomous | monitor | shadow
+    health_path: /health
+    internal_port: 8000
+    docker_image: "ghcr.io/your-org/billing-api:latest"
+    docker_network: "aegis-net"
+    scaling:
+      min_replicas: 2
+      max_replicas: 8
+      scale_up_rps: 120.0
+      scale_up_cpu: 75.0
+      scale_down_rps: 20.0
+      scale_down_cpu: 25.0
+      scale_up_cooldown_sec: 30.0
+      scale_down_cooldown_sec: 120.0
+      sustain_checks: 3
+    security:
+      ml_mode: learning # learning | shadow | active
+      min_baseline_samples: 200
+      ml_anomaly_threshold: 0.65
+      brute_force_max_failures: 5
+      brute_force_window_sec: 60.0
+      trap_ttl_sec: 900
+      rule_governance: shadow # auto_deploy | shadow | approval_required
+      shadow_rule_duration_sec: 300
+    performance:
+      slow_endpoint_p95_ms: 250.0
+      slow_endpoint_min_samples: 10
+      slow_endpoint_cache_ttl_sec: 30
+      scraper_rps_threshold: 25.0
+      scraper_rate_limit: 10
+      scraper_rate_window_sec: 10
+      slow_db_query_ms: 150.0
+      db_pool_saturation_pct: 85.0
+    honeypot:
+      openapi_spec_url: "" # Optional URL to auto-sync OpenAPI 3.x schema
+
+  auth-service:
+    driver: kubernetes
+    mode: autonomous
+    kubernetes_namespace: production
+    kubernetes_deployment: auth-service
+    kubernetes_label_selector: "app=auth-service"
+    health_path: /healthz
+    internal_port: 8080
+    scaling:
+      min_replicas: 2
+      max_replicas: 10
+      scale_up_rps: 150.0
+      scale_up_cpu: 70.0
+    security:
+      ml_mode: learning
+      min_baseline_samples: 300
+      rule_governance: approval_required

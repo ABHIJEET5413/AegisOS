@@ -2,8 +2,8 @@ apiVersion: v2
 name: aegis-os
 description: Autonomous Cyber-Immune & Self-Healing MAPE-K Platform for web applications, APIs, and microservices
 type: application
-version: 3.0.0
-appVersion: "3.0.0"
+version: 3.1.0
+appVersion: "3.1.0"
 home: https://github.com/ABHIJEET5413/AegisOS
 sources:
   - https://github.com/ABHIJEET5413/AegisOS

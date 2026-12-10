@@ -1,0 +1,105 @@
+# Standalone one-command GoTestWAF benchmark stack for AegisOS v3.1
+# Usage:
+#   python benchmarks/run_gotestwaf.py
+# Or directly with Docker Compose:
+#   docker compose -f benchmarks/docker-compose.gotestwaf.yml up --build --abort-on-container-exit --exit-code-from gotestwaf
+#
+# Runs an authenticated AegisOS Engine (AEGIS_DEFAULT_RULE_ACTION=block for per-payload 403/200 WAF scoring
+# without IP-level banning), an AegisOS-protected Express target via aegis-sdk-node, the streaming Gateway,
+# and the official open-source wallarm/gotestwaf container.
+
+services:
+  engine:
+    build:
+      context: ../engine
+      dockerfile: Dockerfile
+    environment:
+      AEGIS_ENV: production
+      ENGINE_HOST: "0.0.0.0"
+      ENGINE_PORT: "9000"
+      AEGIS_SDK_API_KEY: "gtw-bench-sdk-key-01"
+      AEGIS_ADMIN_API_KEY: "gtw-bench-admin-key-02"
+      AEGIS_HONEYPOT_API_KEY: "gtw-bench-hp-key-03"
+      AEGIS_JWT_SECRET: "gtw-bench-jwt-secret-04"
+      AEGIS_DEFAULT_RULE_ACTION: "block"
+      AEGIS_ACCESS_LOG: "false"
+      CORS_ORIGINS: "http://localhost:3001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  target-app:
+    image: node:22-alpine
+    working_dir: /workspace
+    volumes:
+      - ../sdk/node:/workspace/sdk/node:ro
+      - ../honeypot/node_modules:/workspace/node_modules:ro
+    environment:
+      NODE_PATH: /workspace/node_modules
+      AEGIS_ENGINE_URL: "http://engine:9000"
+      AEGIS_SDK_API_KEY: "gtw-bench-sdk-key-01"
+      AEGIS_SERVICE_NAME: "gotestwaf-target"
+      AEGIS_MODE: "autonomous"
+      AEGIS_MAX_INSPECT_BYTES: "131072"
+    command:
+      - node
+      - -e
+      - |
+        const express = require('express');
+        const { aegisAutopilot } = require('./sdk/node');
+        const app = express();
+        app.use(aegisAutopilot({
+          engineUrl: process.env.AEGIS_ENGINE_URL,
+          apiKey: process.env.AEGIS_SDK_API_KEY,
+          serviceName: 'gotestwaf-target',
+          replicaId: 'gtw-target-1',
+          mode: 'autonomous',
+          trustProxy: true,
+          trustedProxies: ['127.0.0.1/32', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'],
+          defaultRateLimitRpm: 100000,
+          inspectTimeoutMs: 500,
+          maxInspectBytes: 131072,
+        }));
+        app.get('/health', (_req, res) => res.json({ status: 'ok' }));
+        app.all('*', (req, res) => {
+          res.status(200).json({ ok: true, method: req.method, path: req.path });
+        });
+        app.listen(8000, '0.0.0.0', () => console.log('gotestwaf-target listening on :8000'));
+    depends_on:
+      engine:
+        condition: service_healthy
+
+  gateway:
+    build:
+      context: ../gateway
+      dockerfile: Dockerfile
+    environment:
+      GATEWAY_PORT: "8080"
+      GATEWAY_CONTROL_PORT: "8081"
+      GATEWAY_CONTROL_HOST: "0.0.0.0"
+      AEGIS_GATEWAY_CONTROL_TOKEN: "gtw-bench-gw-token-05"
+      INITIAL_UPSTREAMS: "http://target-app:8000"
+    depends_on:
+      - target-app
+
+  gotestwaf:
+    image: wallarm/gotestwaf:latest
+    depends_on:
+      - gateway
+    volumes:
+      - ./gotestwaf_reports:/app/reports
+    command:
+      - "--url=http://gateway:8080"
+      - "--noEmailReport"
+      - "--reportFormat=json"
+      - "--reportName=gotestwaf-report"
+      - "--reportPath=/app/reports"
+      - "--blockStatusCodes=403"
+      - "--passStatusCodes=200"
+      - "--workers=8"
+      - "--sendDelay=1"
+      - "--randomDelay=1"
+      - "--maxIdleConns=16"
+      - "--skipWAFIdentification"

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aegis-os-cli"
-version = "3.0.0"
-description = "AegisOS v3.0 Enterprise CLI for initializing credentials, diagnosing clusters, and running empirical benchmarks"
+version = "3.1.0"
+description = "AegisOS v3.1 Enterprise CLI for initializing credentials, diagnosing clusters, and running empirical benchmarks"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"

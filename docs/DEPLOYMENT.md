@@ -1,47 +1,62 @@
-# AegisOS Production Deployment Guide
+# AegisOS v3.0 Production Deployment Guide
 
-## 1. Prerequisites & Secret Generation
+## 1. Quick Credential & Config Bootstrap (`aegis` CLI)
 
-AegisOS enforces **fail-closed authentication** in production mode (`AEGIS_ENV=production`). Generate unique 32-byte random keys for every control-plane scope before deploying:
+AegisOS enforces **fail-closed authentication** in production mode (`AEGIS_ENV=production`). Use the built-in `aegis` CLI to generate cryptographically strong scoped credentials and a starter `aegis.yaml`, then verify configuration & ReDoS safety:
 
 ```bash
-cp .env.example .env
-# Generate strong random keys:
-openssl rand -hex 32  # AEGIS_SDK_API_KEY
-openssl rand -hex 32  # AEGIS_ADMIN_API_KEY
-openssl rand -hex 32  # AEGIS_HONEYPOT_API_KEY
-openssl rand -hex 32  # AEGIS_GATEWAY_CONTROL_TOKEN
-openssl rand -hex 32  # AEGIS_JWT_SECRET
+pip install -e .
+aegis init --service billing-api --driver docker --port 8000
+aegis doctor --config aegis.yaml --env-file .env
 ```
 
-Set `CORS_ORIGINS` to your exact War Room UI origin(s) (e.g., `https://warroom.yourcompany.com`).
+Or check a live deployment (verifying `/health` + unauthenticated `401` rejection across Engine and Gateway):
+```bash
+aegis doctor --config aegis.yaml --env-file .env --check-live
+```
 
 ---
 
 ## 2. Docker Compose Deployment
 
 ### Core Stack (Embedded SQLite WAL)
-Starts the Autonomous Engine (`:9000`), Dynamic Shadow Honeypot (internal `:5000`), Streaming Gateway (`:8080`, internal control `:8081`), and War Room Dashboard (`:3001`):
+Starts the Autonomous Engine (`:9000`), Dynamic Shadow Honeypot (internal `:5000`), Multi-Service Streaming Gateway (`:8080`, internal control `:8081`), and War Room Dashboard (`:3001`):
 
 ```bash
 docker compose up -d --build
 ```
 
-### High-Availability Profile (PostgreSQL + Redis)
-Enable distributed rate limiting, shared trap synchronization across replicas/Engines, and PostgreSQL persistence:
+### High-Availability Profile (Pooled PostgreSQL + Redis)
+Enable distributed rate limiting, shared trap synchronization across replicas/Engines, and `psycopg_pool.ConnectionPool` PostgreSQL persistence:
 
 ```bash
 # In .env:
 #   REDIS_URL=redis://redis:6379/0
 #   DATABASE_URL=postgresql://aegis:<strong-password>@postgres:5432/aegisos
+#   PG_POOL_MIN=2
+#   PG_POOL_MAX=16
 docker compose --profile ha up -d --build
 ```
 
-### Standalone Single-Container Engine + War Room
-To run only the Autonomous Engine (`:9000`) and War Room UI (`:3001`) in a single non-root container:
+### Multi-Service Gateway Routing (`host_match` & `path_prefix`)
+Configure per-service host/path routing in `aegis.yaml` so one Gateway fronts an entire microservice fleet with independent scaling and pool-isolated retries:
 
+```yaml
+services:
+  billing-api:
+    driver: docker
+    host_match: ["billing.example.com"]
+    path_prefix: "/billing"
+    internal_port: 4001
+  orders-api:
+    driver: docker
+    path_prefix: "/orders"
+    internal_port: 4002
+```
+
+### Standalone Single-Container Engine + War Room
 ```bash
-docker build -f Dockerfile.standalone -t aegis-os/autonomous-engine:2.0.0 .
+docker build -f Dockerfile.standalone -t aegis-os/autonomous-engine:3.0.0 .
 docker run -d \
   -p 9000:9000 -p 3001:3001 \
   -e AEGIS_ENV=production \
@@ -49,17 +64,38 @@ docker run -d \
   -e AEGIS_ADMIN_API_KEY="$AEGIS_ADMIN_API_KEY" \
   -e AEGIS_HONEYPOT_API_KEY="$AEGIS_HONEYPOT_API_KEY" \
   -e CORS_ORIGINS="http://localhost:3001" \
-  aegis-os/autonomous-engine:2.0.0
+  aegis-os/autonomous-engine:3.0.0
 ```
 
 ---
 
-## 3. Kubernetes Deployment
+## 3. Kubernetes Deployment (Helm Chart or Hardened Kustomize)
 
-Production Kustomize manifests with least-privilege RBAC (`deployments/scale`, `pods`, `pods/log`, `pods` delete) live in `deploy/kubernetes/`:
+### Option A: Official Helm Chart (`deploy/helm/aegis-os/`)
+
+Supports both standalone PVC mode and stateless Redis + Pooled PostgreSQL HA mode, with `readOnlyRootFilesystem`, `PodDisruptionBudget`, `NetworkPolicy`, `HPA`, `Ingress`, RBAC, and Prometheus `ServiceMonitor`:
 
 ```bash
-# 1. Create the namespace and production Secret (never commit real secrets!)
+# Standalone with persistent volumes for /app/data and /app/models
+helm upgrade --install aegis deploy/helm/aegis-os \
+  --namespace aegis-system --create-namespace \
+  --set credentials.existingSecret=aegis-credentials
+
+# Stateless Multi-Replica HA Mode (PostgreSQL + Redis + HPA + ServiceMonitor)
+helm upgrade --install aegis deploy/helm/aegis-os \
+  --namespace aegis-system --create-namespace \
+  --set credentials.existingSecret=aegis-credentials \
+  --set storage.databaseUrl="postgresql://aegis:PASS@postgres:5432/aegis" \
+  --set redis.url="redis://redis:6379/0" \
+  --set engine.hpa.enabled=true \
+  --set serviceMonitor.enabled=true
+```
+
+### Option B: Hardened Kustomize Manifests (`deploy/kubernetes/`)
+
+Includes PVCs (`pvc.yaml`), `PodDisruptionBudget` (`pdb.yaml`), `NetworkPolicy` isolating Honeypot `:5000` and Gateway Control `:8081` (`networkpolicy.yaml`), `HPA` (`hpa.yaml`), and least-privilege RBAC (`rbac.yaml`):
+
+```bash
 kubectl apply -f deploy/kubernetes/namespace.yaml
 kubectl create secret generic aegis-credentials \
   --namespace aegis-system \
@@ -69,16 +105,15 @@ kubectl create secret generic aegis-credentials \
   --from-literal=AEGIS_GATEWAY_CONTROL_TOKEN="$AEGIS_GATEWAY_CONTROL_TOKEN" \
   --from-literal=AEGIS_JWT_SECRET="$AEGIS_JWT_SECRET"
 
-# 2. Deploy Engine, Honeypot, Gateway, and War Room Dashboard
 kubectl apply -k deploy/kubernetes/
 ```
 
-Configure each managed service in `deploy/kubernetes/configmap.yaml` (`aegis.yaml`) with `driver: kubernetes`, `kubernetes_namespace`, `kubernetes_deployment`, and `kubernetes_label_selector`.
+Label protected workload Pods with `aegis.os/protected: "true"` so the default `NetworkPolicy` permits silent attacker rerouting into the isolated Shadow Honeypot.
 
 ---
 
 ## 4. Observability & Alerting
 
-- **Prometheus Scraping**: Engine exposes `/metrics` on `:9000` (pre-annotated in Kubernetes manifests); SDKs expose `/_aegis/metrics`.
+- **Prometheus Scraping**: Engine exposes `/metrics` on `:9000` (with optional Helm `ServiceMonitor`); SDKs expose `/_aegis/metrics`.
 - **OpenTelemetry**: Set `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318/v1/traces`.
-- **Alert Routing**: Set any combination of `SLACK_WEBHOOK_URL`, `DISCORD_WEBHOOK_URL`, `PAGERDUTY_ROUTING_KEY`, or `ALERT_WEBHOOK_URL` + `ALERT_WEBHOOK_SECRET` (signed with `X-Aegis-Signature-256`).
+- **Alert Routing**: Set any combination of `SLACK_WEBHOOK_URL`, `DISCORD_WEBHOOK_URL`, `PAGERDUTY_ROUTING_KEY`, or `ALERT_WEBHOOK_URL` + `ALERT_WEBHOOK_SECRET` (HMAC-SHA256 signed via `X-Aegis-Signature-256`).

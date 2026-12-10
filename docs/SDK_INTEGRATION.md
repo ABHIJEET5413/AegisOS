@@ -1,12 +1,10 @@
-# AegisOS SDK Integration Guide
+# AegisOS v3.0 SDK Integration Guide
 
-Attach AegisOS autonomous defense, active Shadow Honeypot deception, safe HTTP caching, distributed rate limiting, and database health telemetry to any Node.js or Python HTTP backend in three lines of code.
+Attach AegisOS autonomous defense, anti-evasion canonicalization, silent Shadow Honeypot deception, safe HTTP caching, distributed rate limiting, and database health telemetry to any **Node.js**, **Python (FastAPI/Starlette/Flask/Django)**, or **Go (`net/http`)** backend in three lines of code.
 
 ---
 
-## 1. Node.js / Express (`aegis-sdk-node`)
-
-Supports CommonJS (`require`), ES Modules (`import`), and TypeScript out of the box.
+## 1. Node.js / Express (`aegis-sdk-node` — CJS, ESM & TypeScript)
 
 ### Minimal 3-Line Setup
 
@@ -41,7 +39,7 @@ const aegis = aegisAutopilot({
   // Anti-IP-spoofing: ONLY trust X-Forwarded-For from your ingress / load balancer CIDRs
   trustProxy: true,
   trustedProxies: ['127.0.0.1/32', '10.0.0.0/8', '172.16.0.0/12'],
-  // Bounded inspection window (64 KB); larger uploads (>1 MB, multipart) stream intact
+  // Streaming bounded peek window (64 KB): inspects padded >64 KB attacks while streaming >1.5 MB uploads intact
   maxInspectBytes: 65536,
   // Safe response cache memory bounds
   maxCacheEntryBytes: 256 * 1024,
@@ -62,11 +60,9 @@ const dbPool = instrumentDb(new Pool({ connectionString: process.env.DATABASE_UR
 
 ---
 
-## 2. Python / FastAPI / Starlette (`aegis-sdk-python`)
+## 2. Python — FastAPI / Starlette (Pure ASGI) & Flask / Django (WSGI)
 
-Implemented as a pure ASGI middleware (zero `BaseHTTPMiddleware` buffering overhead, streaming-safe for multi-MB uploads).
-
-### Minimal 3-Line Setup
+### FastAPI / Starlette (`AegisMiddleware` — Pure ASGI)
 
 ```python
 import os
@@ -82,7 +78,36 @@ app.add_middleware(
 )
 ```
 
-### Production Configuration + SQLAlchemy / asyncpg DB Instrumentation
+### Flask / Django (`AegisWSGIMiddleware` — PEP 3333 WSGI)
+
+```python
+import os
+from flask import Flask
+from aegis_sdk import AegisWSGIMiddleware
+
+app = Flask(__name__)
+app.wsgi_app = AegisWSGIMiddleware(
+    app.wsgi_app,
+    engine_url=os.getenv("AEGIS_ENGINE_URL", "http://engine:9000"),
+    api_key=os.getenv("AEGIS_SDK_API_KEY", ""),
+    service_name="flask-billing",
+)
+```
+
+For Django (`wsgi.py`):
+```python
+from django.core.wsgi import get_wsgi_application
+from aegis_sdk import AegisWSGIMiddleware
+
+application = AegisWSGIMiddleware(
+    get_wsgi_application(),
+    engine_url=os.getenv("AEGIS_ENGINE_URL", "http://engine:9000"),
+    api_key=os.getenv("AEGIS_SDK_API_KEY", ""),
+    service_name="django-core",
+)
+```
+
+### Production Python Configuration + SQLAlchemy / asyncpg DB Instrumentation
 
 ```python
 import os
@@ -108,17 +133,56 @@ engine = instrument_sqlalchemy(create_engine(os.environ["DATABASE_URL"]), db_typ
 
 ---
 
-## 3. Built-In SDK Endpoints
+## 3. Go Standard `net/http` (`sdk/go` — Zero External Dependencies)
 
-Both SDKs expose lightweight internal observability endpoints:
-- `GET /_aegis/status` — Live SDK WebSocket/Redis connectivity, active rules count, cache memory usage, and process CPU/RAM.
+Works seamlessly with standard `http.ServeMux`, `chi`, `gorilla/mux`, and `gin`.
+
+```go
+package main
+
+import (
+	"net/http"
+	"os"
+
+	aegis "github.com/ABHIJEET5413/AegisOS/sdk/go"
+)
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/items", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+
+	mw, err := aegis.New(aegis.Config{
+		EngineURL:      os.Getenv("AEGIS_ENGINE_URL"),
+		APIKey:         os.Getenv("AEGIS_SDK_API_KEY"),
+		ServiceName:    "payments-go",
+		TrustProxy:     true,
+		TrustedProxies: []string{"127.0.0.1/32", "10.0.0.0/8"},
+	})
+	if err != nil {
+		panic(err)
+	}
+	defer mw.Close()
+
+	_ = http.ListenAndServe(":8080", mw.Handler(mux))
+}
+```
+
+---
+
+## 4. Built-In SDK Endpoints
+
+Every SDK (Node, Python ASGI/WSGI, and Go) exposes:
+- `GET /_aegis/status` — Live SDK connectivity, active rules count, cache memory usage, and process telemetry.
 - `GET /_aegis/metrics` — Prometheus exposition format (`aegis_sdk_requests_total`, `aegis_sdk_cache_hits_total`, `aegis_sdk_cache_memory_bytes`, `aegis_sdk_rate_limited_total`, `aegis_sdk_rule_hits_total`, `aegis_sdk_memory_rss_bytes`).
 
 ---
 
-## 4. Registering Your Service's OpenAPI Spec for Active Deception
+## 5. Registering Your Service's OpenAPI Spec for Active Deception
 
-Upload your OpenAPI 3.x specification so the Shadow Honeypot synthesizes schema-valid, watermarked canary payloads matching your exact endpoints:
+Upload your OpenAPI 3.x specification so the Dynamic Shadow Honeypot synthesizes schema-valid, watermarked canary payloads matching your exact endpoints:
 
 ```bash
 curl -X POST http://localhost:9000/api/v1/honeypot/specs/billing-api \

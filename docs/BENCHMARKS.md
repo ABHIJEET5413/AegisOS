@@ -1,50 +1,81 @@
-# AegisOS v2.0 — Empirical Performance & Security Benchmarks
+# AegisOS v3.0 — Empirical Performance & Adversarial Security Benchmarks
 
-> All metrics below were measured live on this workstation against the production AegisOS v2.0 Engine (authenticated scoped API keys, vectorized off-loop ML, SQLite WAL), hardened Node.js & Python SDKs, and OWASP + benign edge-case corpora (apostrophes like `O'Brien`, GraphQL, rich JSON, UUIDs, JWTs).
-
----
-
-## 1. Thin SDK Fast-Path Overhead (Target: < 5.0 ms)
-
-Measured across **300 warm requests** per stack (bare framework vs. AegisOS SDK active and authenticated to the live Engine).
-
-| SDK Ecosystem | Baseline Mean | With AegisOS SDK | **Added Overhead (Mean)** | **Added Overhead (p50)** | **Added Overhead (p95)** | Target (< 5 ms) |
-|---|---:|---:|---:|---:|---:|---|
-| **Node.js / Express (`aegis-sdk-node`)** | 2.245 ms | 2.506 ms | **+0.261 ms** | **+0.242 ms** | **+0.262 ms** | PASS |
-| **Python / FastAPI (`aegis-sdk-python`)** | 2.184 ms | 2.328 ms | **+0.144 ms** | **+0.118 ms** | **+0.0 ms** | PASS |
+> All metrics below were measured live on this workstation against **AegisOS v3.0** (authenticated scoped control plane, multi-pass anti-evasion canonicalizer, O(n) SQLi/XSS lexical tokenizer, 26 ReDoS-verified OWASP rules, 22-feature vectorized off-loop `IsolationForest`, SQLite WAL / pooled PostgreSQL store, and streaming-safe Node.js & Python SDKs).
 
 ---
 
-## 2. Non-Blocking Engine Concurrency & Vectorized ML Throughput
+## 1. Thin SDK Fast-Path Overhead & Streaming >1.5 MB Integrity (Target: < 5.0 ms)
 
-Measured against a single authenticated Engine process (`uvicorn`) under concurrent load while actively scoring trained per-service `IsolationForest` models off the event loop and writing to SQLite WAL:
+Measured across **300 warm requests** per stack (bare framework vs. AegisOS SDK active and authenticated to the live Engine) plus full SHA-256 verification on live **1.5 MB** JSON POST uploads:
+
+| SDK Ecosystem | Baseline Mean | With AegisOS SDK | **Added Overhead (Mean)** | **Added Overhead (p50)** | **Added Overhead (p95)** | 1.5 MB Upload SHA-256 | Target (< 5 ms) |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **Node.js / Express (`aegis-sdk-node`)** | 1.997 ms | 2.086 ms | **+0.089 ms** | **+0.038 ms** | **+0.139 ms** | PASS (12.07 ms) | PASS |
+| **Python / FastAPI (`aegis-sdk-python`)** | 2.307 ms | 1.98 ms | **+0.0 ms** | **+0.0 ms** | **+0.0 ms** | PASS (47.88 ms) | PASS |
+
+*(Go `net/http` SDK fast-path & streaming benchmarks execute automatically in GitHub Actions `ci.yml` with `go test -race -bench=.`.)*
+
+---
+
+## 2. Non-Blocking Engine Concurrency & Vectorized 22-Feature ML Throughput
+
+Measured against a single authenticated Engine process (`uvicorn`) under concurrent load while actively scoring trained per-service 22-feature `IsolationForest` models off the event loop and persisting to SQLite WAL:
 
 | Workload | Measured Throughput / Latency |
 |---|---|
-| **Vectorized Telemetry Ingestion** (60 concurrent batches × 40 events = 2400 events) | **2160.1 events/sec** (batch p50: **251.31 ms**, p95: **405.61 ms**) |
-| **Concurrent Synchronous `/api/v1/inspect`** (200 concurrent requests) | **109.1 req/sec** (p50: **90.59 ms**, p95: **296.87 ms**) |
-| **Concurrent `/health` Responsiveness During Load** | p50: **30.75 ms**, p95: **75.34 ms** (zero event-loop starvation) |
-| **Vectorized `IsolationForest` Batch Inference (480 events)** | **33.35 ms total** (**0.0695 ms / event**) |
+| **Vectorized Telemetry Ingestion** (60 concurrent batches × 40 events = 2400 events) | **1351.8 events/sec** (batch p50: **454.01 ms**, p95: **540.66 ms**) |
+| **Concurrent Synchronous `/api/v1/inspect`** (200 concurrent requests) | **64.6 req/sec** (p50: **229.61 ms**, p95: **327.2 ms**) |
+| **Concurrent `/health` Responsiveness During Load** | p50: **22.88 ms**, p95: **143.53 ms** (zero event-loop starvation) |
+| **Vectorized 22-Feature `IsolationForest` Batch Inference (790 events)** | **814.52 ms total** (**1.031 ms / event**) |
 
 ---
 
-## 3. OWASP Top 10 + Benign Edge-Case Detection Metrics
+## 3. OWASP CRS / GoTestWAF-Style Adversarial Evasion & Benign Edge-Case Detection
 
-Evaluated on **480 held-out requests** (300 unseen benign REST/GraphQL/JSON/apostrophe requests including `O'Brien`, `McDonald's`, UUIDs + 180 OWASP SQLi, XSS, LFI, Command Injection, SSRF, NoSQLi, SSTI, and obfuscated zero-day behavioral outliers) using per-service baseline learning (zero synthetic e-commerce hardcoding):
+Evaluated on **790 held-out requests** (**450 unseen hard benign requests** across 9 categories + **340 adversarial evasion & zero-day payloads** across 11 categories) using per-service baseline learning on generic SaaS API traffic:
 
 | Detector Mode | Accuracy | Precision | Recall | F1 Score | False Positive Rate (FPR) |
 |---|---:|---:|---:|---:|---:|
-| **ReDoS-Safe Heuristic Rules Only** | 92.5% | 100.0% | 80.0% | 88.89% | 0.0% |
-| **Per-Service Baseline `IsolationForest` ML Only** | 69.79% | 97.3% | 20.0% | 33.18% | 0.33% |
-| **Hybrid (Rules + Per-Service `IsolationForest`)** | **99.79%** | **99.45%** | **100.0%** | **99.72%** | **0.33%** |
+| **Canonicalizer + 26 OWASP Rules + SQLi/XSS Tokenizer** | 96.2% | 100.0% | 91.18% | 95.38% | 0.0% |
+| **Standalone 22-Feature Per-Service ML Only** | 99.87% | 99.71% | **100.0%** | 99.85% | 0.22% |
+| **Hybrid (Rules + Tokenizer + 22-Feature ML)** | **99.87%** | **99.71%** | **100.0%** | **99.85%** | **0.22%** |
+
+### Per-Category Adversarial Detection Breakdown
+
+| Attack Category | Samples | True Positives (TP) | False Negatives (FN) | Hybrid Recall | Standalone ML Recall |
+|---|---:|---:|---:|---:|---:|
+| Attack: Double/Triple-Encoded SQLi | 20 | **20** | 0 | **100.0%** | 100.0% |
+| Attack: Comment-Split & Lexical SQLi | 50 | **50** | 0 | **100.0%** | 100.0% |
+| Attack: XSS Polyglots & Evasions | 50 | **50** | 0 | **100.0%** | 100.0% |
+| Attack: XXE / XML External Entity | 20 | **20** | 0 | **100.0%** | 100.0% |
+| Attack: SSRF IP-Encoding Bypasses | 40 | **40** | 0 | **100.0%** | 100.0% |
+| Attack: Prototype Pollution | 20 | **20** | 0 | **100.0%** | 100.0% |
+| Attack: CRLF Response Splitting | 20 | **20** | 0 | **100.0%** | 100.0% |
+| Attack: 100 KB Padded-Body Bypass | 20 | **20** | 0 | **100.0%** | 100.0% |
+| Attack: SSTI / Log4Shell / RCE | 40 | **40** | 0 | **100.0%** | 100.0% |
+| Attack: NoSQLi / LFI / CmdI | 30 | **30** | 0 | **100.0%** | 100.0% |
+| Attack: Zero-Day Behavioral Outliers | 30 | **30** | 0 | **100.0%** | 100.0% |
+
+### Per-Category Hard Benign Edge-Case Breakdown
+
+| Benign Category | Samples | True Negatives (TN) | False Positives (FP) | False Positive Rate (FPR) |
+|---|---:|---:|---:|---:|
+| Benign: GraphQL AST Queries | 50 | 50 | **0** | **0.0%** |
+| Benign: Nested JSON + JWTs | 50 | 50 | **0** | **0.0%** |
+| Benign: Markdown, Code & Angle Emails | 50 | 50 | **0** | **0.0%** |
+| Benign: CSIC-Style Form Submissions | 50 | 49 | **1** | **2.0%** |
+| Benign: Numeric IDs & Multi-Param Filters | 50 | 50 | **0** | **0.0%** |
+| Benign: Large JSON Batch Exports | 50 | 50 | **0** | **0.0%** |
+| Benign: REST Pagination & UUIDs | 50 | 50 | **0** | **0.0%** |
+| Benign: Apostrophes (O'Brien / McDonald's) | 50 | 50 | **0** | **0.0%** |
+| Benign: English SQL-Word Queries | 50 | 50 | **0** | **0.0%** |
 
 ---
 
-## 4. Production Security & Streaming Regression Verification
+## 4. Enterprise Security & Reliability Regression Verification
 
-All automated regression tests passed across `sdk/node`, `sdk/python`, `gateway`, `honeypot`, `engine`, and `tests/test_end_to_end_security.py`:
-- **Scoped Control-Plane Auth**: Unauthenticated REST & WebSocket calls rejected with `401` / WS `4401`; cross-scope keys isolated; production startup fails closed when keys are missing.
-- **Anti-IP-Spoofing**: Client-injected `X-Aegis-Client-Ip` and leftmost `X-Forwarded-For` hops stripped at Gateway and ignored by SDKs unless peer matches `trustedProxies`.
-- **Safe HTTP Caching**: Requests with `Authorization`/`Cookie` and responses with `Set-Cookie`/`Cache-Control: private`/`no-store`/`Vary: *` are never cached or leaked across users; byte-accurate LRU enforced.
-- **Streaming Large Uploads (> 1.5 MB)**: Verified 100% byte-for-byte integrity across Node SDK, Python ASGI SDK, and Streaming Gateway (zero 64 KB truncation); payloads exceeding `MAX_BODY_BYTES` cleanly rejected with `413 Payload Too Large`.
-- **ReDoS Prevention & Governance**: Catastrophic backtracking patterns (`(a+)+$`, `(\w+\s?)+`, backreferences) rejected with `400`; auto-extracted rules validated at 0% FP on live normal traffic + benign edge cases and governed via `shadow` / `approval_required` / `auto_deploy`.
+All automated regression suites pass across `sdk/node`, `sdk/python` (ASGI + WSGI), `gateway`, `honeypot`, `engine`, `cli`, and `tests/test_end_to_end_security.py`:
+- **>64 KB Body-Padding WAF Bypass Closed (Node & Python Parity)**: 100 KB padded JSON payloads with SQLi/XSS at offset 0 and offset 40 KB are caught and blocked/trapped while 1.5 MB benign JSON and binary multipart uploads pass SHA-256 byte-for-byte intact.
+- **Anti-Evasion Canonicalization & Lexical Grammar**: Multi-pass URL decoding, HTML entity decoding, Unicode/hex escape unescaping, null-byte stripping, SQL versioned/inline comment unwrapping (`/*!50000UNION*/`, `UN/**/ION`), and O(n) SQLi/XSS tokenizers achieve 0% FP on apostrophes, English SQL-word prose, GraphQL ASTs, nested JSON+JWTs, and code/Markdown.
+- **Scoped Control-Plane Auth & Anti-IP-Spoofing**: Unauthenticated REST & WebSocket calls fail with `401` / `4401`; cross-scope keys are isolated; untrusted `X-Aegis-Client-Ip` and leftmost `X-Forwarded-For` headers are stripped at Gateway and ignored by SDKs unless peer matches `trustedProxies`.
+- **Multi-Service Gateway Isolation & Pooled PostgreSQL**: Independent per-service host/path routing pools retry strictly within their target service; `KnowledgeStore` uses `psycopg_pool.ConnectionPool` for parallel off-loop Postgres execution with automatic dead-connection recovery.

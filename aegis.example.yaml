@@ -15,8 +15,11 @@ security:
   #   AEGIS_GATEWAY_CONTROL_TOKEN
 
 storage:
-  # Leave database_url empty for embedded SQLite WAL; set postgresql://... for production clusters
+  # Leave database_url empty for embedded SQLite WAL; set postgresql://... for pooled PostgreSQL
   database_url: ""
+  pg_pool_min: 2
+  pg_pool_max: 16
+  pg_pool_timeout: 10.0
   retention_days: 30
   max_traffic_rows: 500000
   prune_interval_seconds: 300
@@ -46,6 +49,8 @@ services:
   billing-api:
     driver: docker # docker | kubernetes | webhook | passive
     mode: autonomous # autonomous | monitor | shadow
+    host_match: ["billing.example.com"]
+    path_prefix: "/billing"
     health_path: /health
     internal_port: 8000
     docker_image: "ghcr.io/your-org/billing-api:latest"

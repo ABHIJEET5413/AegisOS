@@ -1,0 +1,11 @@
+{
+  "name": "aegis-gateway",
+  "version": "2.0.0",
+  "description": "AegisOS Production Streaming HTTP/1.1 & WebSocket Reverse Proxy Gateway with Authenticated Control Plane and Anti-IP-Spoofing",
+  "main": "server.js",
+  "license": "MIT",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/*.test.js"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "aegis-shadow-honeypot",
+  "version": "2.0.0",
+  "description": "AegisOS Dynamic OpenAPI & Learned-Shape Shadow Honeypot with Watermarked Canary Synthesis and Exfiltration Detection",
+  "main": "server.js",
+  "license": "MIT",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

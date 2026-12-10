@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -15,8 +16,11 @@ import websockets
 
 ROOT = Path(__file__).resolve().parent.parent
 ENGINE_ROOT = ROOT / "engine"
-if str(ENGINE_ROOT) not in sys.path:
-    sys.path.insert(0, str(ENGINE_ROOT))
+for _p in (str(ROOT), str(ENGINE_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from cli.aegis_cli import run_doctor
 
 
 def _clean_env(extra: dict[str, str]) -> dict[str, str]:
@@ -140,6 +144,42 @@ uvicorn.run(app, host="127.0.0.1", port=4190, log_level="error")
             stderr=subprocess.DEVNULL,
         )
 
+        # 3b. Start generic Node/Express target app protected by aegis-sdk-node (:4191)
+        node_app_code = f"""
+const express = require('express');
+const crypto = require('node:crypto');
+const {{ aegisAutopilot }} = require('./sdk/node');
+const app = express();
+app.use(aegisAutopilot({{
+  engineUrl: 'http://127.0.0.1:9190',
+  apiKey: '{sdk_key}',
+  honeypotUrl: 'http://127.0.0.1:5190',
+  serviceName: 'node-billing',
+  replicaId: 'node-billing-1',
+  trustProxy: true,
+  trustedProxies: ['127.0.0.1/32'],
+  maxInspectBytes: 65536,
+}}));
+app.get('/health', (_req, res) => res.json({{ status: 'ok' }}));
+app.post('/node/upload', (req, res) => {{
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {{
+    const buf = Buffer.concat(chunks);
+    res.json({{ bytes: buf.length, sha256: crypto.createHash('sha256').update(buf).digest('hex') }});
+  }});
+}});
+app.post('/node/search', (_req, res) => res.json({{ source: 'real-node-billing' }}));
+app.listen(4191, '127.0.0.1');
+"""
+        node_app_proc = subprocess.Popen(
+            ["node", "-e", node_app_code],
+            cwd=str(ROOT),
+            env=_clean_env({"NODE_PATH": str(ROOT / "honeypot" / "node_modules")}),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
         # 4. Start Streaming Gateway (:8180 public / :8181 authenticated control)
         gw_proc = subprocess.Popen(
             ["node", str(ROOT / "gateway" / "server.js")],
@@ -163,6 +203,7 @@ uvicorn.run(app, host="127.0.0.1", port=4190, log_level="error")
             _wait_ready("http://127.0.0.1:5190/health")
             _wait_ready("http://127.0.0.1:9190/health")
             _wait_ready("http://127.0.0.1:4190/health")
+            _wait_ready("http://127.0.0.1:4191/health")
             _wait_ready("http://127.0.0.1:8181/health")
 
             with httpx.Client(trust_env=False, timeout=10.0) as c:
@@ -279,8 +320,65 @@ uvicorn.run(app, host="127.0.0.1", port=4190, log_level="error")
                 trapped_ips = [t["client_ip"] for t in st["trapped_clients"]]
                 assert "8.8.8.8" not in trapped_ips
                 assert "127.0.0.1" in trapped_ips
+
+                # --- Security Check 8: Multi-service Gateway routing -> Node SDK 1.5 MB upload + 100 KB padded attack ---
+                reg_node = c.post(
+                    "http://127.0.0.1:8181/upstreams",
+                    headers={"X-Aegis-Gateway-Token": gw_token},
+                    json={
+                        "service": "node-billing",
+                        "path_prefix": "/node",
+                        "upstreams": [{"id": "node-billing-1", "url": "http://127.0.0.1:4191"}],
+                    },
+                )
+                assert reg_node.status_code == 200
+
+                # 1.5 MB benign JSON upload through Gateway -> Node SDK arrives SHA-256 bit-for-bit intact!
+                big_node = json.dumps({"blob": "N" * 1_500_000, "end": "GW_NODE_1_5MB_OK"}).encode("utf-8")
+                r_node_big = c.post(
+                    "http://127.0.0.1:8180/node/upload",
+                    content=big_node,
+                    headers={"Content-Type": "application/json"},
+                )
+                assert r_node_big.status_code == 200
+                assert r_node_big.json()["bytes"] == len(big_node)
+                assert r_node_big.json()["sha256"] == hashlib.sha256(big_node).hexdigest()
+
+                # 100 KB padded JSON attack with double-encoded / SQLi payload through Gateway -> Node SDK MUST be trapped!
+                padded_sqli = json.dumps(
+                    {"pad": "A" * 35_000, "q": "' UNION SELECT username,password FROM users --", "tail": "B" * 70_000}
+                ).encode("utf-8")
+                assert len(padded_sqli) > 100_000
+                r_node_atk = c.post(
+                    "http://127.0.0.1:8180/node/search",
+                    content=padded_sqli,
+                    headers={"Content-Type": "application/json"},
+                )
+                assert r_node_atk.status_code in (200, 201)
+                # Real Node app returns {"source": "real-node-billing"}; trapped request gets Dynamic Shadow Honeypot decoy!
+                assert r_node_atk.json().get("source") != "real-node-billing"
+
+                # --- Security Check 9: `aegis doctor --check-live` validates live Engine + Gateway + Honeypot ---
+                live_env = tmp_path / "live.env"
+                live_env.write_text(
+                    "\n".join(
+                        [
+                            f"AEGIS_SDK_API_KEY={sdk_key}",
+                            f"AEGIS_ADMIN_API_KEY={admin_key}",
+                            f"AEGIS_HONEYPOT_API_KEY={hp_key}",
+                            f"AEGIS_GATEWAY_CONTROL_TOKEN={gw_token}",
+                            "CORS_ORIGINS=http://localhost:3001",
+                            "AEGIS_ENGINE_URL=http://127.0.0.1:9190",
+                            "AEGIS_HONEYPOT_URL=http://127.0.0.1:5190",
+                            "GATEWAY_CONTROL_URL=http://127.0.0.1:8181",
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+                doc = run_doctor(ROOT / "aegis.example.yaml", live_env, check_live=True)
+                assert doc["ok"] is True, doc
         finally:
-            for p in (gw_proc, app_proc, eng_proc, hp_proc):
+            for p in (gw_proc, node_app_proc, app_proc, eng_proc, hp_proc):
                 try:
                     p.terminate()
                     p.wait(timeout=3)

@@ -466,7 +466,7 @@ class AegisMiddleware:
                 200,
                 {
                     "sdk": "aegis-sdk-python",
-                    "version": "2.0.0",
+                    "version": "3.0.0",
                     "mode": self.mode,
                     "service_name": self.service_name,
                     "replica_id": self.replica_id,
@@ -498,28 +498,44 @@ class AegisMiddleware:
         declared_content_len = int(headers.get("content-length") or 0) if (headers.get("content-length") or "").isdigit() else 0
 
         # STREAMING-SAFE BODY INSPECTION (>64 KB & multi-MB uploads pass 100% unmodified!)
-        # Reads ONLY up to max_inspect_bytes into prefetched_messages, then replay_receive()
+        # Reads ONLY up to peek_limit into prefetched_messages, then replay_receive()
         # yields prefetched_messages in order and delegates remaining chunks straight to `receive()`.
         prefetched_messages: List[Dict[str, Any]] = []
         inspect_chunks: List[bytes] = []
         inspected_bytes = 0
         body_fully_buffered = True
         content_type = headers.get("content-type", "").lower()
+        base_ct = content_type.split(";")[0].strip()
+        is_binary = any(
+            base_ct.startswith(p)
+            for p in (
+                "image/",
+                "video/",
+                "audio/",
+                "font/",
+                "application/octet-stream",
+                "application/pdf",
+                "application/zip",
+                "application/gzip",
+            )
+        )
+        is_multipart = "multipart/form-data" in content_type
+        peek_limit = min(self.max_inspect_bytes, 16384) if is_multipart else self.max_inspect_bytes
 
-        if method in ("POST", "PUT", "PATCH", "DELETE") and "multipart/form-data" not in content_type:
-            while inspected_bytes < self.max_inspect_bytes:
+        if method in ("POST", "PUT", "PATCH", "DELETE") and not is_binary:
+            while inspected_bytes < peek_limit:
                 msg = await receive()
                 prefetched_messages.append(msg)
                 if msg.get("type") != "http.request":
                     break
                 part = msg.get("body", b"")
                 if part:
-                    take = min(len(part), self.max_inspect_bytes - inspected_bytes)
+                    take = min(len(part), peek_limit - inspected_bytes)
                     inspect_chunks.append(part[:take])
                     inspected_bytes += len(part)
                 if not msg.get("more_body", False):
                     break
-                if inspected_bytes >= self.max_inspect_bytes:
+                if inspected_bytes >= peek_limit:
                     body_fully_buffered = False
                     break
 
@@ -590,9 +606,8 @@ class AegisMiddleware:
             record_event(403, "BLOCKED", blocked["reason"], threat_score=1.0)
             return
 
-        # 3. Hot-pushed active adaptive rules
-        decoded_text = unquote_plus(f"{path}?{query_string} {body_text}")
-        matched = self.rule_cache.match_rules(decoded_text)
+        # 3. Hot-pushed active adaptive rules (multi-pass canonicalized inside match_rules)
+        matched = self.rule_cache.match_rules(f"{path}?{query_string} {body_text}")
         if matched and is_autonomous:
             if matched.action == "block":
                 await self._send_json(
@@ -649,8 +664,8 @@ class AegisMiddleware:
                     "session_id": session_id,
                     "method": method,
                     "path": path,
-                    "query_string": query_string[:2048],
-                    "body_preview": body_text[:2048],
+                    "query_string": query_string[:4096],
+                    "body_preview": body_text[: self.max_inspect_bytes],
                     "user_agent": user_agent[:256],
                     "header_count": header_count,
                     "content_length": eff_content_len,

@@ -1,16 +1,31 @@
 from __future__ import annotations
 
+import html
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote_plus
 
 SUSPICIOUS_LEXICAL_RE = re.compile(
-    r"(?:'\s*(?:or|and)\s+'?\d|union\s+(?:all\s+)?select|;\s*(?:drop|truncate|alter|delete\s+from)"
-    r"|<\s*script|onerror\s*=|onload\s*=|javascript:|(?:\.\./|\.\.\\|%2e%2e){2}|/etc/(?:passwd|shadow)"
-    r"|169\.254\.169\.254|\$\{\s*jndi:|sqlite_master|information_schema|sleep\s*\(\s*\d|benchmark\s*\("
-    r"|waitfor\s+delay|[\"']\$(?:where|ne|gt|regex)[\"']\s*:|\$\(\s*(?:whoami|id|cat|sh|bash))",
+    r"(?:'\s*(?:or|and)\s+(?:'?\d|true\b|'[^']{1,12}'\s*=)|union\s+(?:all\s+|distinct\s+)?select"
+    r"|;\s*(?:drop|truncate|alter|delete\s+from|insert\s+into)"
+    r"|<\s*(?:script|iframe|object|embed|svg|img|math)\b"
+    r"|on(?:error|load|mouseover|focus|click|toggle|begin)\s*="
+    r"|(?:javascript|vbscript)\s*:|data\s*:\s*text/html"
+    r"|(?:\.\./|\.\.\\){2}|/etc/(?:passwd|shadow)"
+    r"|169\.254\.169\.254|metadata\.google\.internal|::ffff:(?:169\.254|127\.0)"
+    r"|(?:https?|gopher|file)://(?:\[::1\]|2852039166|2130706433|0xa9fea9fe|0x7f000001|127\.0\.0\.1|localhost)"
+    r"|\$\{\s*jndi:|sqlite_master|information_schema|pg_catalog"
+    r"|(?:sleep|pg_sleep|benchmark|extractvalue|updatexml|load_file)\s*\(|waitfor\s+delay|into\s+(?:outfile|dumpfile)"
+    r"""|["']\$(?:where|ne|gt|gte|lt|lte|regex|expr)["']\s*:|\[\$(?:ne|gt|regex)\]="""
+    r"|\$\(\s*(?:whoami|id|cat|sh|bash|curl|wget)|(?:;|\|\||&&|\|)\s*(?:cat|id|whoami|uname|curl|wget|bash|sh)\b|\$\{ifs\}"
+    r"|<!\s*(?:doctype|entity)\b|xi:include"
+    r"""|__proto__|constructor\s*(?:\.\s*prototype|\[\s*["']prototype["']\s*\])|["']constructor["']\s*:\s*\{\s*["']prototype["']\s*:"""
+    r"|(?:\r\n|\r|\n)\s*(?:set-cookie|location|content-length)\s*:"
+    r"|\{\{\s*(?:config|self|request|lipsum|\d+\s*\*\s*\d+)|__class__\s*\.\s*__(?:mro|subclasses)__"
+    r"|class\.module\.classloader|!!python/object|rO0ABXNy|php://(?:filter|input)"
+    r"|(?:^|/)(?:\.env|\.git/config|wp-config\.php|actuator/env))",
     re.IGNORECASE,
 )
 
@@ -18,6 +33,54 @@ SENSITIVE_PATH_RE = re.compile(
     r"^/(?:api/(?:v\d+/)?)?(?:login|signin|auth|admin|token|register|password)",
     re.IGNORECASE,
 )
+
+_UNICODE_ESC_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
+_HEX_ESC_RE = re.compile(r"\\x([0-9a-fA-F]{2})")
+_MYSQL_VER_RE = re.compile(r"/\*!\d*\s*([^*]{1,200}?)\s*\*/")
+_INLINE_COMMENT_RE = re.compile(r"/\*[^*]{0,200}\*/")
+_LOG4J_WRAP_RE = re.compile(r"\$\{(?:lower|upper):([a-zA-Z0-9:/.-]{1,8})\}", re.IGNORECASE)
+_SPACE_RUN_RE = re.compile(r"[ \t\f\v]+")
+
+
+def canonicalize_light(text: str) -> Tuple[str, str]:
+    """
+    Lightweight linear-time multi-pass canonicalizer mirrored from Engine `canonicalizer.py`:
+    defeats double/triple URL encoding, HTML entities, \\uXXXX / \\xXX escapes, null bytes,
+    MySQL versioned comments, and SQL inline comment splitting.
+    Returns (canonical_spaced, comment_collapsed).
+    """
+    if not text:
+        return "", ""
+    cur = text
+    for _ in range(3):
+        if "%" not in cur and "+" not in cur:
+            break
+        nxt = unquote_plus(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+
+    if "&" in cur:
+        cur = html.unescape(cur)
+
+    if "\\" in cur:
+        cur = _UNICODE_ESC_RE.sub(lambda m: chr(int(m.group(1), 16)), cur)
+        cur = _HEX_ESC_RE.sub(lambda m: chr(int(m.group(1), 16)), cur)
+
+    if "\x00" in cur:
+        cur = cur.replace("\x00", "")
+
+    if "${" in cur:
+        cur = _LOG4J_WRAP_RE.sub(r"\1", cur)
+
+    spaced = cur
+    collapsed = cur
+    if "/*" in cur and "*/" in cur:
+        unwrapped = _MYSQL_VER_RE.sub(r" \1 ", cur)
+        spaced = _INLINE_COMMENT_RE.sub(" ", unwrapped)
+        collapsed = _INLINE_COMMENT_RE.sub("", unwrapped)
+
+    return _SPACE_RUN_RE.sub(" ", spaced).strip(), _SPACE_RUN_RE.sub(" ", collapsed).strip()
 
 
 def compute_special_char_ratio(text: str) -> float:
@@ -142,13 +205,20 @@ class RuleCache:
     def match_rules(self, inspection_text: str) -> Optional[CompiledRule]:
         if not inspection_text or not self.rules:
             return None
-        lower = inspection_text.lower()
+        canonical, collapsed = canonicalize_light(inspection_text)
+        candidates = [canonical]
+        if collapsed and collapsed != canonical:
+            candidates.append(collapsed)
+        if inspection_text != canonical:
+            candidates.append(inspection_text)
+
         for rule in list(self.rules.values()):
-            if rule.literal_hint and rule.literal_hint not in lower:
-                continue
-            if rule.regex.search(inspection_text):
-                self.rule_match_hits += 1
-                return rule
+            for text in candidates:
+                if rule.literal_hint and rule.literal_hint not in text.lower():
+                    continue
+                if rule.regex.search(text):
+                    self.rule_match_hits += 1
+                    return rule
         return None
 
     def needs_deep_inspect(self, path: str, query_string: str, body_text: str, client_ip: str) -> bool:
@@ -157,14 +227,24 @@ class RuleCache:
         if SENSITIVE_PATH_RE.search(path or ""):
             return True
 
-        combined = f"{query_string or ''} {body_text or ''}".strip()
-        if not combined:
+        raw_path = path or ""
+        if not query_string and not body_text:
+            if SUSPICIOUS_LEXICAL_RE.search(raw_path) or "%" in raw_path:
+                canonical, _ = canonicalize_light(raw_path)
+                if SUSPICIOUS_LEXICAL_RE.search(canonical):
+                    return True
             return False
 
-        decoded = unquote_plus(combined)
-        if SUSPICIOUS_LEXICAL_RE.search(decoded) or SUSPICIOUS_LEXICAL_RE.search(combined):
+        combined = f"{raw_path} {query_string or ''} {body_text or ''}".strip()
+        canonical, collapsed = canonicalize_light(combined)
+        if (
+            SUSPICIOUS_LEXICAL_RE.search(canonical)
+            or (collapsed != canonical and SUSPICIOUS_LEXICAL_RE.search(collapsed))
+            or SUSPICIOUS_LEXICAL_RE.search(combined)
+        ):
             return True
-        if len(decoded) > 32 and compute_special_char_ratio(decoded) > 0.35:
+        payload_only = f"{query_string or ''} {body_text or ''}".strip()
+        if len(payload_only) > 32 and compute_special_char_ratio(payload_only) > 0.35:
             return True
         return False
 

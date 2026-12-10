@@ -56,9 +56,25 @@ function createHoneypotApp(options = {}) {
   const startedAt = Date.now();
   const app = express();
 
-  app.use(express.json({ limit: '128kb' }));
-  app.use(express.urlencoded({ extended: true, limit: '128kb' }));
-  app.use(express.text({ limit: '128kb' }));
+  app.use(
+    express.json({
+      limit: '256kb',
+      verify: (req, _res, buf) => {
+        req.rawBodyText = buf.toString('utf8');
+      },
+    })
+  );
+  // Attackers frequently send malformed/broken JSON or >64 KB truncated peek previews;
+  // never tip them off with a 400 parse error — preserve the raw forensic body and continue!
+  app.use((err, req, _res, next) => {
+    if (err && err.type === 'entity.parse.failed') {
+      req.body = req.rawBodyText || '';
+      return next();
+    }
+    return next(err);
+  });
+  app.use(express.urlencoded({ extended: true, limit: '256kb' }));
+  app.use(express.text({ limit: '256kb' }));
 
   function requireHoneypotKey(req, res, next) {
     const provided = String(req.headers['x-aegis-honeypot-key'] || '');

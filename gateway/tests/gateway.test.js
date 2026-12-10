@@ -88,3 +88,114 @@ test('Gateway: enforces control-plane token auth, strips spoofed client IP, stre
     upstream.close();
   }
 });
+
+test('Gateway: multi-service host_match & path_prefix routing isolates pools and retries strictly within target service', async () => {
+  const makeBackend = (name) =>
+    http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ backend: name, path: req.url, serviceHeader: req.headers['x-aegis-service'] }));
+    });
+
+  const billingSrv = makeBackend('billing-api');
+  const ordersSrv = makeBackend('orders-api');
+  const defaultSrv = makeBackend('default-api');
+  await Promise.all([
+    new Promise((r) => billingSrv.listen(0, '127.0.0.1', r)),
+    new Promise((r) => ordersSrv.listen(0, '127.0.0.1', r)),
+    new Promise((r) => defaultSrv.listen(0, '127.0.0.1', r)),
+  ]);
+
+  const gw = createGateway({
+    environment: 'production',
+    proxyPort: 0,
+    controlPort: 0,
+    controlHost: '127.0.0.1',
+    controlToken: 'gw-multi-tok',
+    healthIntervalMs: 0,
+  });
+  const { proxyPort, controlPort } = await gw.start();
+
+  try {
+    const postPool = (payload) =>
+      fetch(`http://127.0.0.1:${controlPort}/upstreams`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Aegis-Gateway-Token': 'gw-multi-tok' },
+        body: JSON.stringify(payload),
+      });
+
+    // Register 3 independent service pools
+    assert.equal(
+      (
+        await postPool({
+          service: 'billing-api',
+          host_match: ['billing.internal'],
+          path_prefix: '/billing',
+          upstreams: [
+            { id: 'billing-dead', url: 'http://127.0.0.1:19992' },
+            { id: 'billing-1', url: `http://127.0.0.1:${billingSrv.address().port}` },
+          ],
+        })
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await postPool({
+          service: 'orders-api',
+          path_prefix: '/orders',
+          upstreams: [{ id: 'orders-1', url: `http://127.0.0.1:${ordersSrv.address().port}` }],
+        })
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await postPool({
+          service: 'default',
+          upstreams: [{ id: 'default-1', url: `http://127.0.0.1:${defaultSrv.address().port}` }],
+        })
+      ).status,
+      200
+    );
+
+    // 1. Path prefix + host_match routes to billing-api (and retries past dead billing replica!)
+    const rBilling = await fetch(`http://127.0.0.1:${proxyPort}/billing/invoices/42`, {
+      headers: { 'X-Forwarded-Host': 'billing.internal' },
+    });
+    assert.equal(rBilling.status, 200);
+    assert.equal(rBilling.headers.get('x-aegis-service'), 'billing-api');
+    const bData = await rBilling.json();
+    assert.equal(bData.backend, 'billing-api');
+    assert.equal(bData.path, '/billing/invoices/42');
+
+    // 2. /orders/* routes strictly to orders-api
+    const rOrders = await fetch(`http://127.0.0.1:${proxyPort}/orders/99`);
+    assert.equal(rOrders.status, 200);
+    assert.equal((await rOrders.json()).backend, 'orders-api');
+
+    // 3. Unmatched path falls back to default pool
+    const rDefault = await fetch(`http://127.0.0.1:${proxyPort}/public/status`);
+    assert.equal(rDefault.status, 200);
+    assert.equal((await rDefault.json()).backend, 'default-api');
+
+    // 4. Updating orders-api with a dead replica fails with 502 and NEVER leaks traffic to billing-api or default-api!
+    await postPool({
+      service: 'orders-api',
+      path_prefix: '/orders',
+      upstreams: [{ id: 'orders-dead', url: 'http://127.0.0.1:19993' }],
+    });
+    const rOrdersFail = await fetch(`http://127.0.0.1:${proxyPort}/orders/100`);
+    assert.equal(rOrdersFail.status, 502);
+    // Meanwhile billing-api pool stays 100% unaffected!
+    const rBillingStillOk = await fetch(`http://127.0.0.1:${proxyPort}/billing/invoices/43`, {
+      headers: { 'X-Forwarded-Host': 'billing.internal' },
+    });
+    assert.equal(rBillingStillOk.status, 200);
+    assert.equal((await rBillingStillOk.json()).backend, 'billing-api');
+  } finally {
+    await gw.stop();
+    billingSrv.close();
+    ordersSrv.close();
+    defaultSrv.close();
+  }
+});

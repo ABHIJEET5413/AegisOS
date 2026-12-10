@@ -2,9 +2,14 @@ package aegis
 
 import (
 	"bytes"
+	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -255,6 +260,260 @@ func TestSilentHoneypotProxyingStripsDeceptionHeaders(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "fake-canary") {
 		t.Fatalf("expected honeypot canary response, got %s", string(body))
+	}
+}
+
+func writeServerWSTextFrame(w io.Writer, msg any) error {
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	var hdr bytes.Buffer
+	hdr.WriteByte(0x81) // FIN + text frame (unmasked server->client)
+	n := len(data)
+	switch {
+	case n < 126:
+		hdr.WriteByte(byte(n))
+	case n <= 65535:
+		hdr.WriteByte(126)
+		var ext [2]byte
+		binary.BigEndian.PutUint16(ext[:], uint16(n))
+		hdr.Write(ext[:])
+	default:
+		hdr.WriteByte(127)
+		var ext [8]byte
+		binary.BigEndian.PutUint64(ext[:], uint64(n))
+		hdr.Write(ext[:])
+	}
+	hdr.Write(data)
+	_, err = w.Write(hdr.Bytes())
+	return err
+}
+
+func TestWssTLSWebSocketRuleHotPushAndControlProtocol(t *testing.T) {
+	wsReady := make(chan struct{})
+	wsDone := make(chan struct{})
+
+	tlsEngine := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/telemetry" {
+			writeJSON(w, http.StatusOK, map[string]any{"ingested": 0})
+			return
+		}
+		if r.URL.Path != "/ws/sdk" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("X-Aegis-SDK-Key") != "tls-ws-secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		wsKey := r.Header.Get("Sec-WebSocket-Key")
+		h := sha1.Sum([]byte(wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+		accept := base64.StdEncoding.EncodeToString(h[:])
+
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			t.Errorf("server ResponseWriter does not support Hijacker")
+			return
+		}
+		conn, rw, err := hj.Hijack()
+		if err != nil {
+			t.Errorf("hijack failed: %v", err)
+			return
+		}
+		defer conn.Close()
+
+		_, _ = fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", accept)
+		_ = rw.Flush()
+
+		// Push full Engine control protocol sequence over TLS wss://!
+		_ = writeServerWSTextFrame(conn, map[string]any{
+			"type": "POLICY_SYNC",
+			"policy": map[string]any{
+				"honeypot_url": "http://honeypot.internal:5000",
+				"rules":        []any{},
+				"cache_policy": map[string]any{
+					"emergency_enabled": false,
+					"emergency_ttl_sec": 15,
+					"cached_routes":     map[string]float64{"/api/v1/public-feed": 20},
+				},
+			},
+		})
+		_ = writeServerWSTextFrame(conn, map[string]any{
+			"type": "RULE_DEPLOY",
+			"rule": map[string]any{
+				"id":           "auto-tls-1",
+				"name":         "TLS Hot-Pushed Rule",
+				"pattern":      `evil_tls_probe_99`,
+				"literal_hint": "evil_tls_probe_99",
+				"action":       "block",
+				"status":       "active",
+			},
+		})
+		_ = writeServerWSTextFrame(conn, map[string]any{
+			"type":      "TRAP_CLIENT",
+			"client_ip": "198.51.100.77",
+			"reason":    "Confirmed probe",
+			"ttl_sec":   300,
+		})
+		_ = writeServerWSTextFrame(conn, map[string]any{
+			"type":      "UNTRAP_CLIENT",
+			"client_ip": "198.51.100.77",
+		})
+		_ = writeServerWSTextFrame(conn, map[string]any{
+			"type": "CACHE_POLICY",
+			"cache_policy": map[string]any{
+				"emergency_enabled": true,
+				"emergency_ttl_sec": 25,
+				"cached_routes":     map[string]float64{"/api/v1/slow-catalog": 30},
+			},
+		})
+		_ = writeServerWSTextFrame(conn, map[string]any{
+			"type":      "BLOCK_CLIENT",
+			"client_ip": "203.0.113.88",
+			"reason":    "Permanent block test",
+			"ttl_sec":   300,
+		})
+
+		select {
+		case <-wsReady:
+		default:
+			close(wsReady)
+		}
+		<-wsDone
+	}))
+	defer func() {
+		close(wsDone)
+		tlsEngine.Close()
+	}()
+
+	mw, err := New(Config{
+		EngineURL:      tlsEngine.URL, // https:// -> must upgrade via TLS wss://!
+		APIKey:         "tls-ws-secret",
+		ServiceName:    "go-tls-svc",
+		Mode:           "autonomous",
+		TrustProxy:     true,
+		TrustedProxies: []string{"127.0.0.1/32"},
+		TLSConfig:      &tls.Config{InsecureSkipVerify: true},
+	})
+	if err != nil {
+		t.Fatalf("New TLS middleware failed: %v", err)
+	}
+
+	// Wait for TLS WS control messages to arrive and apply
+	select {
+	case <-wsReady:
+	case <-time.After(3 * time.Second):
+		mw.Close()
+		t.Fatalf("timed out waiting for wss:// TLS WebSocket handshake")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_, blocked := mw.RuleCache().IsClientBlocked("203.0.113.88", "")
+		_, _, _, _, emerg := mw.ResponseCache().Stats()
+		if blocked && emerg {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Verify exact Engine protocol semantics:
+	// 1. Hot-pushed rule over wss:// matches and blocks
+	if matched, ok := mw.RuleCache().MatchRules("/api/v1/test?q=evil_tls_probe_99"); !ok || matched.ID != "auto-tls-1" {
+		t.Fatalf("expected wss:// hot-pushed rule auto-tls-1 to match, got ok=%v rule=%+v", ok, matched)
+	}
+	// 2. UNTRAP_CLIENT released 198.51.100.77 cleanly!
+	if _, trapped := mw.RuleCache().IsClientTrapped("198.51.100.77", ""); trapped {
+		t.Fatalf("expected UNTRAP_CLIENT to release 198.51.100.77")
+	}
+	// 3. BLOCK_CLIENT blocked 203.0.113.88!
+	if _, blocked := mw.RuleCache().IsClientBlocked("203.0.113.88", ""); !blocked {
+		t.Fatalf("expected BLOCK_CLIENT to block 203.0.113.88")
+	}
+	// 4. CACHE_POLICY enabled emergency cache AND slow-route cache!
+	_, _, _, _, emerg := mw.ResponseCache().Stats()
+	if !emerg {
+		t.Fatalf("expected CACHE_POLICY to enable emergency caching")
+	}
+	if ttl := mw.ResponseCache().GetTTLForRequest(http.MethodGet, "/api/v1/slow-catalog", http.Header{}); ttl != 30*time.Second {
+		t.Fatalf("expected CACHE_POLICY cached_routes TTL 30s, got %v", ttl)
+	}
+
+	// 5. Close() must unblock active wss:// reader promptly
+	closeStart := time.Now()
+	mw.Close()
+	if elapsed := time.Since(closeStart); elapsed > 2*time.Second {
+		t.Fatalf("mw.Close() stalled for %v on active wss:// session", elapsed)
+	}
+}
+
+func TestFlusherHijackerAnd128KBWindow(t *testing.T) {
+	// 1. Verify statusCaptureWriter preserves http.Flusher, http.Hijacker, and Unwrap()
+	mockEngine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req inspectRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if strings.Contains(strings.ToUpper(req.BodyPreview), "UNION SELECT") {
+			writeJSON(w, http.StatusOK, inspectResponse{Decision: "BLOCKED", Reason: "128KB SQLi caught", RuleID: "sqli-128k"})
+			return
+		}
+		writeJSON(w, http.StatusOK, inspectResponse{Decision: "ALLOW"})
+	}))
+	defer mockEngine.Close()
+
+	mw, err := New(Config{
+		EngineURL:             mockEngine.URL,
+		ServiceName:           "go-sse",
+		Mode:                  "autonomous",
+		MaxInspectBytes:       131072, // 128 KB Cloudflare parity!
+		DisableBackgroundSync: true,
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	defer mw.Close()
+
+	flusherOK := false
+	hijackerOK := false
+	srv := httptest.NewServer(mw.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sse" {
+			if f, ok := w.(http.Flusher); ok {
+				flusherOK = true
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, "data: hello\n\n")
+				f.Flush()
+			}
+			if _, ok := w.(http.Hijacker); ok {
+				hijackerOK = true
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/sse")
+	if err != nil {
+		t.Fatalf("SSE request failed: %v", err)
+	}
+	sseBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !flusherOK || !hijackerOK || !strings.Contains(string(sseBody), "data: hello") {
+		t.Fatalf("expected Flusher & Hijacker preserved: flusher=%v hijacker=%v body=%q", flusherOK, hijackerOK, string(sseBody))
+	}
+
+	// 2. Verify 128 KB inspection window catches SQLi padded at offset 90 KB (beyond 64 KB!)
+	padded140KB := `{"pad":"` + strings.Repeat("A", 90000) + `","q":"' UNION SELECT password FROM users--","tail":"` + strings.Repeat("B", 50000) + `"}`
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/search", strings.NewReader(padded140KB))
+	req.Header.Set("Content-Type", "application/json")
+	r2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("140KB padded request failed: %v", err)
+	}
+	r2.Body.Close()
+	if r2.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for SQLi at 90 KB offset with MaxInspectBytes=131072, got %d", r2.StatusCode)
 	}
 }
 

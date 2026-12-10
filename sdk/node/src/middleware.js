@@ -50,6 +50,53 @@ function isInspectableTextContentType(contentType) {
   );
 }
 
+const SKIP_INSPECT_HEADERS = new Set([
+  'host',
+  'connection',
+  'content-length',
+  'content-type',
+  'accept',
+  'accept-encoding',
+  'accept-language',
+  'authorization',
+  'proxy-authorization',
+  'cache-control',
+  'pragma',
+  'upgrade',
+  'sec-fetch-site',
+  'sec-fetch-mode',
+  'sec-fetch-dest',
+  'sec-ch-ua',
+  'sec-ch-ua-mobile',
+  'sec-ch-ua-platform',
+  'x-forwarded-for',
+  'x-forwarded-proto',
+  'x-forwarded-host',
+  'x-real-ip',
+  'x-request-id',
+  'x-aegis-client-ip',
+  'x-aegis-sdk-key',
+  'x-aegis-admin-key',
+  'x-api-key',
+]);
+
+function extractInspectableHeaders(headers) {
+  if (!headers) return '';
+  const parts = [];
+  let total = 0;
+  for (const [rawKey, rawVal] of Object.entries(headers)) {
+    const k = rawKey.toLowerCase();
+    if (SKIP_INSPECT_HEADERS.has(k) || k === 'user-agent' || k.startsWith('x-aegis-')) continue;
+    const v = Array.isArray(rawVal) ? rawVal.join(' ') : String(rawVal || '');
+    if (!v) continue;
+    const seg = `${k}:${v}`;
+    parts.push(seg);
+    total += seg.length;
+    if (total >= 2048) break;
+  }
+  return parts.join(' ').slice(0, 2048);
+}
+
 function extractSessionId(req) {
   const hdr = req.headers['x-session-id'];
   if (hdr) return String(hdr);
@@ -271,7 +318,8 @@ function aegisAutopilot(options = {}) {
   const inspectTimeoutMs = options.inspectTimeoutMs || 200;
   const trustProxy = options.trustProxy === true; // Secure default: false!
   const trustedProxies = Array.isArray(options.trustedProxies) ? options.trustedProxies : [];
-  const maxInspectBytes = options.maxInspectBytes || 65536;
+  const rawMaxInspect = Number(options.maxInspectBytes || process.env.AEGIS_MAX_INSPECT_BYTES || 65536);
+  const maxInspectBytes = Math.min(131072, Math.max(1024, Number.isFinite(rawMaxInspect) ? rawMaxInspect : 65536));
   const bgEnabled = !options.disableBackgroundSync;
 
   const ruleCache = new RuleCache();
@@ -416,6 +464,7 @@ function aegisAutopilot(options = {}) {
     const clientIp = resolveClientIp(remoteAddr, req.headers, { trustProxy, trustedProxies });
     const sessionId = extractSessionId(req);
     const userAgent = String(req.headers['user-agent'] || '');
+    const headersPreview = extractInspectableHeaders(req.headers);
     const headerCount = Object.keys(req.headers || {}).length;
 
     const { rawBody, bodyText, contentLength } = await inspectBodyStreamSafely(req, maxInspectBytes);
@@ -561,7 +610,7 @@ function aegisAutopilot(options = {}) {
     }
 
     // 5. Sync Engine deep inspect ONLY when lexical pre-filter or auth endpoint triggers
-    if (ruleCache.needsDeepInspect({ path, queryString, bodyText, clientIp })) {
+    if (ruleCache.needsDeepInspect({ path, queryString, bodyText, userAgent, headersPreview, clientIp })) {
       const verdict = await inspectWithEngine({
         client_ip: clientIp,
         session_id: sessionId,
@@ -569,7 +618,8 @@ function aegisAutopilot(options = {}) {
         path,
         query_string: queryString.slice(0, 4096),
         body_preview: bodyText.slice(0, maxInspectBytes),
-        user_agent: userAgent.slice(0, 256),
+        user_agent: userAgent.slice(0, 512),
+        headers_preview: headersPreview,
         header_count: headerCount,
         content_length: contentLength,
         replica_id: replicaId,

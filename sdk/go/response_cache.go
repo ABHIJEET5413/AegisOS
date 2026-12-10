@@ -107,6 +107,32 @@ func (c *ResponseCache) SetRouteCaching(pathPrefix string, ttl time.Duration, en
 	c.routeRules[pathPrefix] = ttl
 }
 
+// SyncCachePolicy atomically synchronizes emergency caching and per-route cache rules
+// from an Engine POLICY_SYNC or CACHE_POLICY control message.
+func (c *ResponseCache) SyncCachePolicy(emergencyEnabled bool, emergencyTTL time.Duration, cachedRoutes map[string]float64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	prevEmergency := c.emergencyMode
+	c.emergencyMode = emergencyEnabled
+	if emergencyTTL > 0 {
+		c.emergencyTTL = emergencyTTL
+	} else if c.emergencyTTL <= 0 {
+		c.emergencyTTL = 15 * time.Second
+	}
+	if prevEmergency && !emergencyEnabled {
+		c.clearLocked()
+	}
+	if cachedRoutes != nil {
+		nextRoutes := make(map[string]time.Duration, len(cachedRoutes))
+		for route, ttlSec := range cachedRoutes {
+			if route != "" && ttlSec > 0 {
+				nextRoutes[route] = time.Duration(ttlSec * float64(time.Second))
+			}
+		}
+		c.routeRules = nextRoutes
+	}
+}
+
 func (c *ResponseCache) GetTTLForRequest(method, path string, headers http.Header) time.Duration {
 	if method != http.MethodGet && method != http.MethodHead {
 		return 0

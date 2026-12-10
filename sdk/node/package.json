@@ -1,6 +1,6 @@
 {
   "name": "aegis-sdk-node",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "AegisOS Production Middleware SDK for Node.js/Express — Autonomous WAF, Active Shadow Honeypot Deception, Safe HTTP Caching, Distributed Rate Limiting, and DB Health Telemetry",
   "main": "./index.js",
   "module": "./index.mjs",

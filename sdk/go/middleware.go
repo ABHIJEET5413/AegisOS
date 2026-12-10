@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -24,7 +25,14 @@ import (
 	"time"
 )
 
-// Config configures the AegisOS v3.0 Go net/http middleware.
+const (
+	// DefaultMaxInspectBytes is the default bounded body inspection window (64 KB).
+	DefaultMaxInspectBytes = 65536
+	// MaxAllowedInspectBytes is the upper configurable inspection window (128 KB, Cloudflare parity).
+	MaxAllowedInspectBytes = 131072
+)
+
+// Config configures the AegisOS v3.1 Go net/http middleware.
 type Config struct {
 	EngineURL             string
 	APIKey                string
@@ -34,13 +42,14 @@ type Config struct {
 	HoneypotURL           string
 	TrustProxy            bool // Secure default: false
 	TrustedProxies        []string
-	MaxInspectBytes       int
+	MaxInspectBytes       int // Configurable up to 131072 (128 KB); default 65536
 	InspectTimeout        time.Duration
 	DefaultRateLimitRPM   int
 	MaxCacheEntries       int
 	MaxCacheEntryBytes    int
 	MaxCacheMemoryBytes   int
 	PublicCacheRoutes     []string
+	TLSConfig             *tls.Config // Optional TLS config for https:// Engine & wss:// control plane
 	DisableBackgroundSync bool
 }
 
@@ -130,6 +139,26 @@ func (w *statusCaptureWriter) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
+// Flush preserves http.Flusher so Server-Sent Events (SSE) and streaming responses work seamlessly.
+func (w *statusCaptureWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Hijack preserves http.Hijacker so downstream WebSocket / HTTP upgrade handlers work seamlessly.
+func (w *statusCaptureWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if h, ok := w.ResponseWriter.(http.Hijacker); ok {
+		return h.Hijack()
+	}
+	return nil, nil, http.ErrNotSupported
+}
+
+// Unwrap supports Go 1.20+ http.ResponseController discovery.
+func (w *statusCaptureWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 var (
 	bypassPrefixes = []string{"/health", "/healthz", "/readyz", "/metrics"}
 	binaryPrefixes = []string{
@@ -203,13 +232,32 @@ func New(cfg Config) (*Middleware, error) {
 	}
 	cfg.HoneypotURL = strings.TrimRight(cfg.HoneypotURL, "/")
 	if cfg.MaxInspectBytes <= 0 {
-		cfg.MaxInspectBytes = 65536
+		if envBytes := os.Getenv("AEGIS_MAX_INSPECT_BYTES"); envBytes != "" {
+			if parsed, err := strconv.Atoi(envBytes); err == nil && parsed > 0 {
+				cfg.MaxInspectBytes = parsed
+			}
+		}
+	}
+	if cfg.MaxInspectBytes <= 0 {
+		cfg.MaxInspectBytes = DefaultMaxInspectBytes
+	}
+	if cfg.MaxInspectBytes > MaxAllowedInspectBytes {
+		cfg.MaxInspectBytes = MaxAllowedInspectBytes
 	}
 	if cfg.InspectTimeout <= 0 {
 		cfg.InspectTimeout = 200 * time.Millisecond
 	}
 	if cfg.DefaultRateLimitRPM <= 0 {
 		cfg.DefaultRateLimitRPM = 600
+	}
+
+	transport := &http.Transport{
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     60 * time.Second,
+	}
+	if cfg.TLSConfig != nil {
+		transport.TLSClientConfig = cfg.TLSConfig.Clone()
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -220,12 +268,8 @@ func New(cfg Config) (*Middleware, error) {
 		responseCache: NewResponseCache(cfg.MaxCacheEntries, cfg.MaxCacheEntryBytes, cfg.MaxCacheMemoryBytes, cfg.PublicCacheRoutes),
 		rateLimiter:   NewRateLimiter(cfg.DefaultRateLimitRPM, time.Minute),
 		httpClient: &http.Client{
-			Timeout: 4 * time.Second,
-			Transport: &http.Transport{
-				MaxIdleConns:        100,
-				MaxIdleConnsPerHost: 32,
-				IdleConnTimeout:     60 * time.Second,
-			},
+			Timeout:   4 * time.Second,
+			Transport: transport,
 		},
 		startTime: time.Now(),
 		cancel:    cancel,
@@ -441,15 +485,16 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 			ar, tr, bl, rh := m.ruleCache.Stats()
 			ch, cm, ce, cmem, cem := m.responseCache.Stats()
 			writeJSON(w, http.StatusOK, map[string]any{
-				"sdk":          "aegis-sdk-go",
-				"version":      "3.0.0",
-				"mode":         m.cfg.Mode,
-				"service_name": m.cfg.ServiceName,
-				"replica_id":   m.cfg.ReplicaID,
-				"ws_connected": m.wsConnected.Load(),
-				"rules":        map[string]any{"active": ar, "trapped": tr, "blocked": bl, "hits": rh},
-				"cache":        map[string]any{"hits": ch, "misses": cm, "entries": ce, "memory_bytes": cmem, "emergency": cem},
-				"rate_limited": m.rateLimiter.TotalLimited(),
+				"sdk":               "aegis-sdk-go",
+				"version":           "3.1.0",
+				"mode":              m.cfg.Mode,
+				"service_name":      m.cfg.ServiceName,
+				"replica_id":        m.cfg.ReplicaID,
+				"max_inspect_bytes": m.cfg.MaxInspectBytes,
+				"ws_connected":      m.wsConnected.Load(),
+				"rules":             map[string]any{"active": ar, "trapped": tr, "blocked": bl, "hits": rh},
+				"cache":             map[string]any{"hits": ch, "misses": cm, "entries": ce, "memory_bytes": cmem, "emergency": cem},
+				"rate_limited":      m.rateLimiter.TotalLimited(),
 			})
 			return
 		}
@@ -749,6 +794,23 @@ func (m *Middleware) flushTelemetry(ctx context.Context) {
 	}
 }
 
+type cachePolicyPayload struct {
+	EmergencyEnabled bool               `json:"emergency_enabled"`
+	EmergencyTTLSec  float64            `json:"emergency_ttl_sec"`
+	CachedRoutes     map[string]float64 `json:"cached_routes"`
+}
+
+func (m *Middleware) applyCachePolicyPayload(cp *cachePolicyPayload) {
+	if cp == nil {
+		return
+	}
+	ttl := time.Duration(cp.EmergencyTTLSec * float64(time.Second))
+	if ttl <= 0 {
+		ttl = 15 * time.Second
+	}
+	m.responseCache.SyncCachePolicy(cp.EmergencyEnabled, ttl, cp.CachedRoutes)
+}
+
 func (m *Middleware) applyControlMessage(raw []byte) {
 	var msg map[string]any
 	if err := json.Unmarshal(raw, &msg); err != nil {
@@ -763,11 +825,20 @@ func (m *Middleware) applyControlMessage(raw []byte) {
 				Rules          []Rule `json:"rules"`
 				TrappedClients []struct {
 					ClientIP    string  `json:"client_ip"`
+					SessionID   string  `json:"session_id"`
 					Reason      string  `json:"reason"`
 					TTLSec      float64 `json:"ttl_sec"`
 					HoneypotURL string  `json:"honeypot_url"`
 					Active      *bool   `json:"active"`
 				} `json:"trapped_clients"`
+				CachePolicy *cachePolicyPayload `json:"cache_policy"`
+				RateLimits  []struct {
+					ClientIP  string  `json:"client_ip"`
+					Limit     float64 `json:"limit"`
+					WindowSec float64 `json:"window_sec"`
+					TTLSec    float64 `json:"ttl_sec"`
+					Reason    string  `json:"reason"`
+				} `json:"rate_limits"`
 			}
 			if json.Unmarshal(pBytes, &policy) == nil {
 				m.ruleCache.SetHoneypotURL(policy.HoneypotURL)
@@ -775,7 +846,20 @@ func (m *Middleware) applyControlMessage(raw []byte) {
 				for _, tc := range policy.TrappedClients {
 					if tc.Active == nil || *tc.Active {
 						m.ruleCache.TrapClient(tc.ClientIP, tc.Reason, time.Duration(tc.TTLSec)*time.Second, tc.HoneypotURL)
+						if tc.SessionID != "" {
+							m.ruleCache.TrapClient(tc.SessionID, tc.Reason, time.Duration(tc.TTLSec)*time.Second, tc.HoneypotURL)
+						}
 					}
+				}
+				m.applyCachePolicyPayload(policy.CachePolicy)
+				for _, rl := range policy.RateLimits {
+					m.rateLimiter.SetClientLimit(
+						rl.ClientIP,
+						int(rl.Limit),
+						time.Duration(rl.WindowSec)*time.Second,
+						time.Duration(rl.TTLSec)*time.Second,
+						rl.Reason,
+					)
 				}
 			}
 		}
@@ -792,26 +876,47 @@ func (m *Middleware) applyControlMessage(raw []byte) {
 		}
 	case "TRAP_CLIENT":
 		ip, _ := msg["client_ip"].(string)
+		sid, _ := msg["session_id"].(string)
 		reason, _ := msg["reason"].(string)
 		hp, _ := msg["honeypot_url"].(string)
 		ttlSec, _ := msg["ttl_sec"].(float64)
 		m.ruleCache.TrapClient(ip, reason, time.Duration(ttlSec)*time.Second, hp)
-	case "RELEASE_CLIENT":
-		if ip, ok := msg["client_ip"].(string); ok {
+		if sid != "" {
+			m.ruleCache.TrapClient(sid, reason, time.Duration(ttlSec)*time.Second, hp)
+		}
+	case "UNTRAP_CLIENT", "RELEASE_CLIENT":
+		if ip, ok := msg["client_ip"].(string); ok && ip != "" {
 			m.ruleCache.UntrapClient(ip)
 		}
-	case "EMERGENCY_CACHE":
-		en, _ := msg["enabled"].(bool)
-		ttlSec, _ := msg["ttl_sec"].(float64)
-		if ttlSec <= 0 {
-			ttlSec = 15
+		if sid, ok := msg["session_id"].(string); ok && sid != "" {
+			m.ruleCache.UntrapClient(sid)
 		}
-		m.responseCache.SetEmergencyMode(en, time.Duration(ttlSec)*time.Second)
-	case "CACHE_ROUTE":
-		path, _ := msg["path"].(string)
-		en, _ := msg["enabled"].(bool)
+	case "BLOCK_CLIENT":
+		ip, _ := msg["client_ip"].(string)
+		sid, _ := msg["session_id"].(string)
+		reason, _ := msg["reason"].(string)
 		ttlSec, _ := msg["ttl_sec"].(float64)
-		m.responseCache.SetRouteCaching(path, time.Duration(ttlSec)*time.Second, en)
+		m.ruleCache.BlockClient(ip, reason, time.Duration(ttlSec)*time.Second)
+		if sid != "" {
+			m.ruleCache.BlockClient(sid, reason, time.Duration(ttlSec)*time.Second)
+		}
+	case "CACHE_POLICY":
+		if cpRaw, exists := msg["cache_policy"]; exists && cpRaw != nil {
+			if cpBytes, err := json.Marshal(cpRaw); err == nil {
+				var cp cachePolicyPayload
+				if json.Unmarshal(cpBytes, &cp) == nil {
+					m.applyCachePolicyPayload(&cp)
+				}
+			}
+		} else {
+			// Fallback for flat cache policy payload
+			en, _ := msg["emergency_enabled"].(bool)
+			ttlSec, _ := msg["emergency_ttl_sec"].(float64)
+			if ttlSec <= 0 {
+				ttlSec = 15
+			}
+			m.responseCache.SetEmergencyMode(en, time.Duration(ttlSec)*time.Second)
+		}
 	case "RATE_LIMIT_CLIENT":
 		ip, _ := msg["client_ip"].(string)
 		lim, _ := msg["limit"].(float64)
@@ -822,7 +927,39 @@ func (m *Middleware) applyControlMessage(raw []byte) {
 	}
 }
 
-// wsControlLoop maintains a zero-dependency RFC 6455 WebSocket connection to /ws/sdk for real-time rule hot-push.
+// writeMaskedClientTextFrame sends a masked RFC 6455 text frame from client -> server.
+func writeMaskedClientTextFrame(conn net.Conn, payload []byte) error {
+	var mask [4]byte
+	_, _ = rand.Read(mask[:])
+	n := len(payload)
+	var hdr bytes.Buffer
+	hdr.WriteByte(0x81) // FIN + text frame
+	switch {
+	case n < 126:
+		hdr.WriteByte(0x80 | byte(n))
+	case n <= 65535:
+		hdr.WriteByte(0x80 | 126)
+		var ext [2]byte
+		binary.BigEndian.PutUint16(ext[:], uint16(n))
+		hdr.Write(ext[:])
+	default:
+		hdr.WriteByte(0x80 | 127)
+		var ext [8]byte
+		binary.BigEndian.PutUint64(ext[:], uint64(n))
+		hdr.Write(ext[:])
+	}
+	hdr.Write(mask[:])
+	masked := make([]byte, n)
+	for i := 0; i < n; i++ {
+		masked[i] = payload[i] ^ mask[i%4]
+	}
+	hdr.Write(masked)
+	_, err := conn.Write(hdr.Bytes())
+	return err
+}
+
+// wsControlLoop maintains a zero-dependency RFC 6455 WebSocket connection (ws:// or wss:// TLS)
+// to /ws/sdk for real-time rule hot-push and policy synchronization.
 func (m *Middleware) wsControlLoop(ctx context.Context) {
 	defer m.wg.Done()
 	for {
@@ -844,20 +981,48 @@ func (m *Middleware) runSingleWSSession(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	scheme := strings.ToLower(u.Scheme)
+	useTLS := scheme == "https" || scheme == "wss"
 	host := u.Host
 	if !strings.Contains(host, ":") {
-		if u.Scheme == "https" {
+		if useTLS {
 			host += ":443"
 		} else {
 			host += ":80"
 		}
 	}
-	dialer := &net.Dialer{Timeout: 3 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", host)
+	netDialer := &net.Dialer{Timeout: 3 * time.Second}
+	var conn net.Conn
+	if useTLS {
+		var tlsCfg *tls.Config
+		if m.cfg.TLSConfig != nil {
+			tlsCfg = m.cfg.TLSConfig.Clone()
+		} else {
+			tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		if tlsCfg.ServerName == "" {
+			tlsCfg.ServerName = u.Hostname()
+		}
+		tlsDialer := &tls.Dialer{NetDialer: netDialer, Config: tlsCfg}
+		conn, err = tlsDialer.DialContext(ctx, "tcp", host)
+	} else {
+		conn, err = netDialer.DialContext(ctx, "tcp", host)
+	}
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+
+	// Ensure context cancellation unblocks any in-progress Read immediately during Close()
+	sessionDone := make(chan struct{})
+	defer close(sessionDone)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-sessionDone:
+		}
+	}()
 
 	keyBytes := make([]byte, 16)
 	_, _ = rand.Read(keyBytes)
@@ -893,6 +1058,16 @@ func (m *Middleware) runSingleWSSession(ctx context.Context) error {
 		}
 	}
 	m.wsConnected.Store(true)
+
+	// Send initial REGISTER control frame matching Engine /ws/sdk protocol
+	if regBytes, err := json.Marshal(map[string]any{
+		"type":         "REGISTER",
+		"service_name": m.cfg.ServiceName,
+		"replica_id":   m.cfg.ReplicaID,
+		"sdk":          "go",
+	}); err == nil {
+		_ = writeMaskedClientTextFrame(conn, regBytes)
+	}
 
 	// Read RFC 6455 server->client frames cleanly
 	for {

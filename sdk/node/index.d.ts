@@ -19,7 +19,7 @@ export interface AegisOptions {
   trustProxy?: boolean;
   /** CIDR or exact IP allowlist for trusted reverse proxies (e.g. ['127.0.0.1/32', '10.0.0.0/8']) */
   trustedProxies?: string[];
-  /** Bounded request body inspection window in bytes (default: 65536); larger bodies stream intact */
+  /** Bounded request body inspection window in bytes (default: 65536, configurable up to 131072 / 128 KB); larger bodies stream intact */
   maxInspectBytes?: number;
   /** Maximum cached HTTP response entry size in bytes (default: 262144) */
   maxCacheEntryBytes?: number;

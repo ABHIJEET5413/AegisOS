@@ -240,16 +240,17 @@ class RuleCache {
     return null;
   }
 
-  needsDeepInspect({ path, queryString, bodyText, clientIp }) {
+  needsDeepInspect({ path, queryString, bodyText, userAgent, headersPreview, clientIp }) {
     if (this.isClientElevated(clientIp)) return true;
     if (SENSITIVE_PATH_RE.test(path || '')) return true;
 
     const rawPath = path || '';
-    const combined = `${rawPath} ${queryString || ''} ${bodyText || ''}`.trim();
+    const extraHdrs = `${userAgent || ''} ${headersPreview || ''}`.trim();
+    const combined = `${rawPath} ${queryString || ''} ${bodyText || ''} ${extraHdrs}`.trim();
     if (!combined) return false;
 
-    // Fast path for clean path-only requests with no query or body
-    if (!queryString && !bodyText) {
+    // Fast path for clean path-only requests with no query, body, or suspicious headers
+    if (!queryString && !bodyText && !extraHdrs) {
       if (SUSPICIOUS_LEXICAL_RE.test(rawPath) || rawPath.includes('%')) {
         const { canonical } = canonicalizeLight(rawPath);
         if (SUSPICIOUS_LEXICAL_RE.test(canonical)) return true;

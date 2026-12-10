@@ -14,6 +14,41 @@ const { RedisStateAdapter } = require('./redisStore');
 
 const BODY_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const BYPASS_PREFIXES = ['/health', '/healthz', '/readyz', '/metrics'];
+const BINARY_CONTENT_PREFIXES = [
+  'image/',
+  'video/',
+  'audio/',
+  'font/',
+  'application/octet-stream',
+  'application/pdf',
+  'application/zip',
+  'application/gzip',
+  'application/x-gzip',
+  'application/wasm',
+];
+
+function isBinaryContentType(contentType) {
+  if (!contentType) return false;
+  const ct = String(contentType).toLowerCase().split(';')[0].trim();
+  return BINARY_CONTENT_PREFIXES.some((prefix) => ct.startsWith(prefix));
+}
+
+function isInspectableTextContentType(contentType) {
+  if (!contentType) return true;
+  const ct = String(contentType).toLowerCase().split(';')[0].trim();
+  if (isBinaryContentType(ct)) return false;
+  return (
+    ct.startsWith('text/') ||
+    ct === 'application/json' ||
+    ct === 'application/x-www-form-urlencoded' ||
+    ct === 'application/xml' ||
+    ct === 'application/graphql' ||
+    ct === 'application/javascript' ||
+    ct === 'application/ld+json' ||
+    ct.endsWith('+json') ||
+    ct.endsWith('+xml')
+  );
+}
 
 function extractSessionId(req) {
   const hdr = req.headers['x-session-id'];
@@ -45,14 +80,15 @@ function summarizeResponseShape(body) {
 }
 
 /**
- * Streaming-safe bounded inspection body reader:
- *  - If req.body is already parsed, inspects a bounded slice without touching stream.
- *  - If Content-Length > maxInspectBytes or multipart/binary upload, DOES NOT buffer or drop bytes;
- *    allows the full multi-MB stream to flow unmodified to Express/downstream parsers!
- *  - If body is small (<= maxInspectBytes), reads cleanly once and attaches req.body + req._body = true
- *    so express.json() works seamlessly whether mounted before OR after aegisAutopilot().
- *  - If chunked transfer unexpectedly exceeds maxInspectBytes mid-stream, immediately unshifts captured
- *    chunks back onto the stream so ZERO bytes are ever lost or truncated!
+ * Streaming-safe bounded inspection body reader (v3.0 — closes >64 KB body-padding WAF bypass):
+ *  - If req.body is already parsed, inspects a bounded slice without touching the stream.
+ *  - Skips body peeking ONLY for genuine binary payloads (image/*, video/*, audio/*, application/octet-stream, application/pdf, etc.).
+ *  - For inspectable text payloads (JSON, form-urlencoded, text/*, XML, GraphQL) — EVEN WHEN Content-Length > maxInspectBytes —
+ *    ALWAYS peeks up to maxInspectBytes (default 64 KB), then cleanly unshifts the exact peeked bytes back onto `req`
+ *    so downstream Express parsers (`express.json({ limit: '5mb' })`) or raw stream consumers receive 100% of multi-MB bodies unmodified.
+ *  - For `multipart/form-data`, peeks a bounded leading window (headers/fields) and always unshifts bytes back untouched so binary uploads stay intact.
+ *  - For small text payloads (<= maxInspectBytes) that finish reading completely, parses req.body + sets req._body = true
+ *    while ALSO unshifting raw bytes back if a downstream handler reads the raw stream directly when req._body is ignored.
  */
 function inspectBodyStreamSafely(req, maxInspectBytes) {
   return new Promise((resolve) => {
@@ -66,19 +102,21 @@ function inspectBodyStreamSafely(req, maxInspectBytes) {
     if (req.body !== undefined && req._body) {
       const fullStr = typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {});
       resolve({
-        rawBody: fullStr.length <= maxInspectBytes ? Buffer.from(fullStr) : null,
+        rawBody: Buffer.byteLength(fullStr) <= maxInspectBytes ? Buffer.from(fullStr) : null,
         bodyText: fullStr.slice(0, maxInspectBytes),
         contentLength: declaredLen || Buffer.byteLength(fullStr),
       });
       return;
     }
 
-    // Never buffer large (>maxInspectBytes) or multipart/binary uploads; stream directly to host app!
-    if (
-      declaredLen > maxInspectBytes ||
-      contentType.includes('multipart/form-data') ||
-      contentType.includes('application/octet-stream')
-    ) {
+    // Genuine binary payloads are streamed straight to the host app untouched
+    if (isBinaryContentType(contentType)) {
+      resolve({ rawBody: null, bodyText: '', contentLength: declaredLen });
+      return;
+    }
+
+    const isMultipart = contentType.includes('multipart/form-data');
+    if (!isMultipart && !isInspectableTextContentType(contentType)) {
       resolve({ rawBody: null, bodyText: '', contentLength: declaredLen });
       return;
     }
@@ -88,33 +126,94 @@ function inspectBodyStreamSafely(req, maxInspectBytes) {
       return;
     }
 
+    const peekLimit = isMultipart ? Math.min(maxInspectBytes, 16384) : maxInspectBytes;
+    const expectStreamingPassthrough = isMultipart || declaredLen > maxInspectBytes;
+
     const chunks = [];
     let totalBytes = 0;
     let settled = false;
 
-    const onData = (chunk) => {
-      totalBytes += chunk.length;
-      chunks.push(chunk);
-      // Chunked body exceeded inspection window -> unshift ALL bytes back intact and stream through!
-      if (totalBytes > maxInspectBytes) {
-        req.removeListener('data', onData);
-        req.removeListener('end', onEnd);
-        req.removeListener('error', onError);
-        req.pause();
-        const combined = Buffer.concat(chunks);
-        const preview = combined.subarray(0, maxInspectBytes).toString('utf8');
-        req.unshift(combined);
-        settled = true;
-        resolve({ rawBody: null, bodyText: preview, contentLength: totalBytes });
+    const cleanup = () => {
+      req.removeListener('readable', onReadable);
+      req.removeListener('end', onEnd);
+      req.removeListener('error', onError);
+    };
+
+    const finishWithUnshift = (finalLen) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const combined = Buffer.concat(chunks);
+      const preview = combined.subarray(0, peekLimit).toString('utf8');
+      if (combined.length > 0 && !req.readableEnded) {
+        try {
+          req.unshift(combined);
+        } catch {
+          // Stream already ended; preview was still captured safely
+        }
+      }
+      resolve({
+        rawBody: null,
+        bodyText: preview,
+        contentLength: Math.max(declaredLen || 0, finalLen),
+      });
+    };
+
+    const onReadable = () => {
+      if (settled) return;
+      while (!settled) {
+        const avail = req.readableLength;
+        let chunk = null;
+        if (expectStreamingPassthrough) {
+          const remaining = peekLimit - totalBytes;
+          if (remaining <= 0) {
+            finishWithUnshift(totalBytes);
+            return;
+          }
+          if (avail <= 0) break;
+          // Read only up to remaining peekLimit bytes so we never pull EOF prematurely
+          const toRead = Math.min(avail, remaining);
+          chunk = req.read(toRead);
+        } else {
+          chunk = req.read();
+        }
+        if (chunk === null) break;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buf.length;
+        chunks.push(buf);
+        if (expectStreamingPassthrough && totalBytes >= peekLimit) {
+          finishWithUnshift(totalBytes);
+          return;
+        }
+        if (!expectStreamingPassthrough && totalBytes > maxInspectBytes) {
+          finishWithUnshift(totalBytes);
+          return;
+        }
+        if (expectStreamingPassthrough && declaredLen > 0 && totalBytes >= declaredLen) {
+          // Small multipart body fully buffered in readable buffer; unshift before EOF emits
+          finishWithUnshift(totalBytes);
+          return;
+        }
       }
     };
 
     const onEnd = () => {
       if (settled) return;
+      cleanup();
+      if (expectStreamingPassthrough || totalBytes > maxInspectBytes) {
+        settled = true;
+        const combined = Buffer.concat(chunks);
+        resolve({
+          rawBody: combined,
+          bodyText: combined.subarray(0, peekLimit).toString('utf8'),
+          contentLength: Math.max(declaredLen || 0, totalBytes),
+        });
+        return;
+      }
       settled = true;
       const rawBody = Buffer.concat(chunks);
       const bodyText = rawBody.toString('utf8');
-      if (contentType.includes('application/json')) {
+      if (contentType.includes('application/json') || contentType.includes('+json')) {
         try {
           req.body = bodyText ? JSON.parse(bodyText) : {};
           req._body = true;
@@ -138,13 +237,18 @@ function inspectBodyStreamSafely(req, maxInspectBytes) {
     const onError = () => {
       if (!settled) {
         settled = true;
+        cleanup();
         resolve({ rawBody: null, bodyText: '', contentLength: declaredLen });
       }
     };
 
-    req.on('data', onData);
+    req.on('readable', onReadable);
     req.on('end', onEnd);
     req.on('error', onError);
+    // Drain immediately if bytes are already buffered before listener attachment
+    if (req.readableLength > 0) {
+      onReadable();
+    }
   });
 }
 
@@ -281,7 +385,7 @@ function aegisAutopilot(options = {}) {
     if (path === '/_aegis/status') {
       res.json({
         sdk: 'aegis-sdk-node',
-        version: '2.0.0',
+        version: '3.0.0',
         mode,
         service_name: serviceName,
         replica_id: replicaId,
@@ -368,6 +472,7 @@ function aegisAutopilot(options = {}) {
         honeypotUrl: hpUrl,
         serviceName,
         rawBody,
+        bodyPreview: bodyText,
         clientIp,
         sessionId,
         trapReason: trapped.reason,
@@ -385,14 +490,8 @@ function aegisAutopilot(options = {}) {
       return;
     }
 
-    // 3. Hot-pushed active adaptive rules (linear-time literal-hint screened)
-    let decodedInspection = `${path}?${queryString} ${bodyText}`;
-    try {
-      decodedInspection = decodeURIComponent(decodedInspection.replace(/\+/g, ' '));
-    } catch {
-      // Keep raw
-    }
-    const matchedRule = ruleCache.matchRules(decodedInspection);
+    // 3. Hot-pushed active adaptive rules (multi-pass canonicalized + literal-hint screened inside matchRules)
+    const matchedRule = ruleCache.matchRules(`${path}?${queryString} ${bodyText}`);
     if (matchedRule && isAutonomous) {
       if (matchedRule.action === 'block') {
         res.setHeader('X-Aegis-Replica', replicaId);
@@ -419,6 +518,7 @@ function aegisAutopilot(options = {}) {
           honeypotUrl: ruleCache.honeypotUrl || honeypotFallbackUrl,
           serviceName,
           rawBody,
+          bodyPreview: bodyText,
           clientIp,
           sessionId,
           trapReason: matchedRule.name,
@@ -467,8 +567,8 @@ function aegisAutopilot(options = {}) {
         session_id: sessionId,
         method,
         path,
-        query_string: queryString.slice(0, 2048),
-        body_preview: bodyText.slice(0, 2048),
+        query_string: queryString.slice(0, 4096),
+        body_preview: bodyText.slice(0, maxInspectBytes),
         user_agent: userAgent.slice(0, 256),
         header_count: headerCount,
         content_length: contentLength,
@@ -484,6 +584,7 @@ function aegisAutopilot(options = {}) {
             honeypotUrl: hpUrl,
             serviceName,
             rawBody,
+            bodyPreview: bodyText,
             clientIp,
             sessionId,
             trapReason: verdict.reason || 'Engine threat detection',
@@ -625,4 +726,10 @@ function aegisAutopilot(options = {}) {
   return middleware;
 }
 
-module.exports = { aegisAutopilot, extractSessionId, summarizeResponseShape };
+module.exports = {
+  aegisAutopilot,
+  extractSessionId,
+  summarizeResponseShape,
+  isBinaryContentType,
+  isInspectableTextContentType,
+};

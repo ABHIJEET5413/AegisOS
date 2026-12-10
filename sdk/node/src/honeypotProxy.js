@@ -19,7 +19,7 @@ const STRIP_RESPONSE_HEADERS = new Set([
 function proxyToHoneypot(
   req,
   res,
-  { honeypotUrl, serviceName = 'default', rawBody, clientIp, sessionId, trapReason, timeoutMs = 4000 }
+  { honeypotUrl, serviceName = 'default', rawBody, bodyPreview = '', clientIp, sessionId, trapReason, timeoutMs = 4000 }
 ) {
   return new Promise((resolve) => {
     let target;
@@ -49,6 +49,8 @@ function proxyToHoneypot(
       if (!forwardHeaders['content-type']) forwardHeaders['content-type'] = 'application/json';
     } else if (typeof req.body === 'string' && req.body.length > 0) {
       bodyBuf = Buffer.from(req.body);
+    } else if (bodyPreview && bodyPreview.length > 0) {
+      bodyBuf = Buffer.from(bodyPreview, 'utf8');
     }
 
     if (bodyBuf) {

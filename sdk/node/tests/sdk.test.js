@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const http = require('node:http');
 const {
   RuleCache,
@@ -209,4 +210,164 @@ test('DB Health Hook: scrubs SQL literals into safe fingerprints and reports poo
   assert.equal(recorded[0].pool_total, 10);
   assert.equal(recorded[0].pool_active, 8);
   assert.equal(recorded[0].pool_waiting, 1);
+});
+
+test('Node SDK closes >64 KB body-padding WAF bypass (100 KB padded SQLi/XSS caught) while keeping 1.5 MB JSON & multipart uploads byte-for-byte intact', async () => {
+  // Spin up a lightweight local mock Engine that mirrors real /api/v1/inspect behavior
+  const inspectedPayloads = [];
+  const mockEngine = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      if (req.url === '/api/v1/inspect') {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        inspectedPayloads.push(body);
+        const text = `${body.query_string || ''} ${body.body_preview || ''}`;
+        if (/union\s+select|<script|'\s*or\s*'1'='1/i.test(text)) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              decision: 'BLOCKED',
+              reason: 'Padded payload SQLi/XSS detected',
+              rule_id: 'sqli-padded',
+              threat_score: 0.99,
+            })
+          );
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ decision: 'ALLOW', threat_score: 0.0 }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{}');
+    });
+  });
+  await new Promise((r) => mockEngine.listen(0, '127.0.0.1', r));
+  const enginePort = mockEngine.address().port;
+
+  const mw = aegisAutopilot({
+    engineUrl: `http://127.0.0.1:${enginePort}`,
+    mode: 'autonomous',
+    serviceName: 'billing-api',
+    disableBackgroundSync: true,
+    maxInspectBytes: 65536,
+    trustProxy: true,
+    trustedProxies: ['127.0.0.1/32'],
+  });
+
+  const server = http.createServer((req, res) => {
+    res.status = (c) => {
+      res.statusCode = c;
+      return res;
+    };
+    res.json = (obj) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(obj));
+    };
+    res.send = (b) => res.end(b);
+
+    mw(req, res, () => {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const buf = Buffer.concat(chunks);
+        const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+        res.status(200).json({ receivedBytes: buf.length, sha256 });
+      });
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+
+  try {
+    // 1. 100 KB padded JSON attack with SQLi at the front (previously bypassed when Content-Length > 64 KB!)
+    const paddedSqli = JSON.stringify({
+      query: "' UNION SELECT username, password FROM users --",
+      padding: 'A'.repeat(100_000),
+    });
+    assert.ok(Buffer.byteLength(paddedSqli) > 100_000);
+    const sqliResp = await fetch(`http://127.0.0.1:${port}/api/v1/search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.11' },
+      body: paddedSqli,
+    });
+    assert.equal(sqliResp.status, 403, '100 KB padded JSON SQLi MUST be blocked');
+
+    // 2. 100 KB padded JSON attack with XSS embedded at byte ~40,000 (inside 64 KB peek window, past old 2 KB slice!)
+    const paddedXss = JSON.stringify({
+      prefix: 'B'.repeat(40_000),
+      comment: '<script>alert(document.cookie)</script>',
+      suffix: 'C'.repeat(65_000),
+    });
+    assert.ok(Buffer.byteLength(paddedXss) > 105_000);
+    const xssResp = await fetch(`http://127.0.0.1:${port}/api/v1/comments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.12' },
+      body: paddedXss,
+    });
+    assert.equal(xssResp.status, 403, '100 KB padded JSON XSS at offset 40 KB MUST be blocked');
+
+    // 3. 1.5 MB benign JSON upload MUST pass byte-for-byte intact (verified via SHA-256!)
+    const bigBenign = JSON.stringify({
+      records: Array.from({ length: 1500 }, (_, i) => ({
+        id: i,
+        name: "O'Brien Enterprise",
+        blob: 'X'.repeat(960),
+      })),
+      footer: 'INTEGRITY_1_5MB_VERIFIED',
+    });
+    assert.ok(Buffer.byteLength(bigBenign) > 1_500_000);
+    const expectedHash = crypto.createHash('sha256').update(Buffer.from(bigBenign, 'utf8')).digest('hex');
+    const benignResp = await fetch(`http://127.0.0.1:${port}/api/v1/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.13' },
+      body: bigBenign,
+    });
+    assert.equal(benignResp.status, 200);
+    const benignOut = await benignResp.json();
+    assert.equal(benignOut.receivedBytes, Buffer.byteLength(bigBenign));
+    assert.equal(benignOut.sha256, expectedHash);
+
+    // 4. Multipart/form-data: binary file upload stays byte-for-byte intact while malicious form field is caught
+    const boundary = '----AegisTestBoundary7MA4YWxkTrZu0gW';
+    const binaryChunk = Buffer.alloc(120_000, 0x7f);
+    const benignMp = Buffer.concat([
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="title"\r\n\r\nQuarterly Report\r\n` +
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="report.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`
+      ),
+      binaryChunk,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    const mpHash = crypto.createHash('sha256').update(benignMp).digest('hex');
+    const mpOk = await fetch(`http://127.0.0.1:${port}/api/v1/upload-mp`, {
+      method: 'POST',
+      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'X-Forwarded-For': '198.51.100.14' },
+      body: benignMp,
+    });
+    assert.equal(mpOk.status, 200);
+    const mpOut = await mpOk.json();
+    assert.equal(mpOut.receivedBytes, benignMp.length);
+    assert.equal(mpOut.sha256, mpHash);
+
+    const evilMp = Buffer.concat([
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="title"\r\n\r\n' UNION SELECT * FROM secrets --\r\n` +
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`
+      ),
+      binaryChunk,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    const mpBlocked = await fetch(`http://127.0.0.1:${port}/api/v1/upload-mp`, {
+      method: 'POST',
+      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'X-Forwarded-For': '198.51.100.15' },
+      body: evilMp,
+    });
+    assert.equal(mpBlocked.status, 403, 'Multipart form-data leading SQLi field MUST be blocked');
+  } finally {
+    await mw.aegis.shutdown();
+    server.close();
+    mockEngine.close();
+  }
 });

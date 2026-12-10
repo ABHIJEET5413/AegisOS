@@ -389,22 +389,59 @@ def test_v3_canonicalizer_tokenizer_and_26_owasp_rules():
         assert detect_xss(canon) is None
 
 
-def test_v3_postgres_pool_config_and_22_feature_ml(monkeypatch):
-    # Verify 22-feature schema + per-route payload z-score calculation
-    assert len(FEATURE_NAMES) == 22
+def test_v31_postgres_pool_pure_18_feature_ml_and_compiled_forest(monkeypatch):
+    import numpy as np
+    import analyzer.ml_detector as ml_mod
+    from analyzer import prepare_request
+
+    # Verify 100% pure 18-feature schema (zero heuristic regex/tokenizer leakage!)
+    assert len(FEATURE_NAMES) == 18
+    assert not hasattr(ml_mod, "SQL_TOKEN_RE")
+    assert not hasattr(ml_mod, "XSS_SHELL_RE")
+    assert "sqli_tokenizer_score" not in FEATURE_NAMES
+    assert "xss_tokenizer_score" not in FEATURE_NAMES
+
     route_stats = {"/api/v1/items/{id}": {"mean": 20.0, "std": 10.0, "count": 100.0}}
     v_normal = extract_features("GET", "/api/v1/items/42", "page=1", "", route_stats=route_stats)
     v_padded = extract_features(
         "POST",
         "/api/v1/items/42",
         "",
-        '{"q":"\' UNION SELECT 1,2--"}',
+        '{"q":"%2527%2520OR%25201%253D1--"}',
         content_length=105000,
         route_stats=route_stats,
     )
-    assert len(v_normal) == 22
-    assert v_padded[21] > v_normal[21]  # per_route_length_zscore spikes on padded anomaly!
-    assert v_padded[15] >= 0.9  # sqli_tokenizer_score fires!
+    assert len(v_normal) == 18
+    assert v_padded[15] > v_normal[15]  # per_route_length_zscore spikes on padded anomaly!
+    assert v_padded[11] >= 2.0  # encoding_layers_decoded catches double encoding!
+
+    # Verify bit-exact equivalence between _CompiledIsolationForest and sklearn pipeline
+    with tempfile.TemporaryDirectory() as tmp:
+        mgr = PerServiceMLManager(Path(tmp) / "models")
+        normal_batch = [
+            {"method": "GET", "path": f"/api/v1/items/{i % 25}", "query_string": f"page={i % 5 + 1}", "body_preview": "", "status_code": 200, "client_rpm": 10.0 + (i % 6)}
+            for i in range(120)
+        ]
+        mgr.score_batch("compile-test", normal_batch, min_baseline_samples=80)
+        mgr.train_service("compile-test", force_mode="active", min_baseline_samples=80)
+        model = mgr.get_model("compile-test")
+        assert model._compiled is not None and model.pipeline is not None
+
+        test_vecs = np.vstack([
+            extract_features("GET", "/api/v1/items/7", "page=2", "", client_rpm=12.0, route_stats=model.route_stats),
+            extract_features("POST", "/api/v1/items/7", "x=%2527%253Cscript%253E", "A" * 500, client_rpm=180.0, client_error_ratio=0.8, content_length=50000, route_stats=model.route_stats),
+        ])
+        sk_df = model.pipeline.decision_function(test_vecs[:, model.active_cols])
+        batch_df = model._compiled.decision_function_batch(test_vecs)
+        single_dfs = np.array([model._compiled.decision_function_single(row) for row in test_vecs])
+        assert np.allclose(sk_df, batch_df, atol=1e-6)
+        assert np.allclose(sk_df, single_dfs, atol=1e-6)
+
+        # Verify shared PreparedRequest + Layer 1a vs Layer 1b separation
+        rules = HeuristicRuleEngine()
+        prep = prepare_request("GET", "/api/v1/items", "q=' OR 1=1--", "")
+        assert rules.evaluate_rules_only("GET", "/api/v1/items", "q=' OR 1=1--", "", prepared=prep) is not None
+        assert rules.evaluate_tokenizer_only("GET", "/api/v1/items", "q=' OR 1=1--", "", prepared=prep) is not None
 
     # Verify KnowledgeStore SQLite WAL pool_stats + PostgreSQL pool parameter wiring
     with tempfile.TemporaryDirectory() as tmp:
@@ -416,11 +453,12 @@ def test_v3_postgres_pool_config_and_22_feature_ml(monkeypatch):
         assert ps["backend"] == "sqlite" and ps["wal_mode"] is True
         st.close()
 
-        # Verify load_config parses PG_POOL_MIN / PG_POOL_MAX / host_match / path_prefix
+        # Verify load_config parses PG_POOL_MIN / PG_POOL_MAX / host_match / path_prefix / threat_feeds
         monkeypatch.setenv("AEGIS_ENV", "development")
         monkeypatch.setenv("PG_POOL_MIN", "3")
         monkeypatch.setenv("PG_POOL_MAX", "20")
         monkeypatch.setenv("PG_POOL_TIMEOUT", "12.5")
+        monkeypatch.setenv("AEGIS_THREAT_FEEDS", "/tmp/feed1.txt,/tmp/feed2.netset")
         cfg_file = Path(tmp) / "aegis.yaml"
         cfg_file.write_text(
             "environment: development\nservices:\n  billing:\n    driver: passive\n    host_match: ['billing.local']\n    path_prefix: '/billing'\n",
@@ -430,8 +468,84 @@ def test_v3_postgres_pool_config_and_22_feature_ml(monkeypatch):
         assert loaded.pg_pool_min == 3
         assert loaded.pg_pool_max == 20
         assert loaded.pg_pool_timeout == 12.5
+        assert loaded.threat_feeds == ["/tmp/feed1.txt", "/tmp/feed2.netset"]
         assert loaded.services["billing"].host_match == ["billing.local"]
         assert loaded.services["billing"].path_prefix == "/billing"
+
+
+def test_v31_threat_feed_manager_cidr_atomic_reload_and_engine_block():
+    import asyncio
+    from analyzer import ThreatFeedManager, parse_cidr_feed_text
+
+    # 1. Parser handles comments, IPv4, CIDR, IPv6, malformed lines
+    v4_nets, v6_nets, exact_ips = parse_cidr_feed_text(
+        "# FireHOL sample\n"
+        "203.0.113.42 ; known scanner\n"
+        "198.51.100.0/24 # botnet range\n"
+        "2001:db8:dead::/48\n"
+        "not-an-ip-line\n"
+    )
+    assert len(exact_ips) == 1
+    assert len(v4_nets) == 1
+    assert len(v6_nets) == 1
+
+    # 2. Atomic reload + fail-open on unreachable feed
+    with tempfile.TemporaryDirectory() as tmp:
+        feed_file = Path(tmp) / "firehol.netset"
+        feed_file.write_text("198.51.100.0/24\n203.0.113.99\n2001:db8:cafe::/48\n", encoding="utf-8")
+
+        mgr = ThreatFeedManager([str(feed_file), "http://127.0.0.1:1/unreachable-feed.txt"], http_timeout_sec=0.5)
+        res = asyncio.run(mgr.refresh_all())
+        assert res["loaded_feeds"] == 1
+        assert res["failed_feeds"] == 1  # fail-open on unreachable feed!
+
+        hit_cidr = mgr.check_ip("198.51.100.77")
+        assert hit_cidr is not None and hit_cidr.cidr == "198.51.100.0/24"
+        hit_single = mgr.check_ip("203.0.113.99")
+        assert hit_single is not None and hit_single.cidr == "203.0.113.99/32"
+        hit_v6 = mgr.check_ip("2001:db8:cafe::1234")
+        assert hit_v6 is not None and hit_v6.cidr == "2001:db8:cafe::/48"
+        assert mgr.check_ip("192.0.2.5") is None
+
+        # Atomic reload removes old CIDR and adds new CIDR cleanly
+        feed_file.write_text("192.0.2.0/24\n", encoding="utf-8")
+        asyncio.run(mgr.refresh_all())
+        assert mgr.check_ip("198.51.100.77") is None
+        assert mgr.check_ip("192.0.2.5") is not None
+
+        # 3. Full Engine /api/v1/inspect + /metrics integration
+        cfg = EngineConfig(
+            environment="production",
+            data_dir=Path(tmp) / "data",
+            model_dir=Path(tmp) / "models",
+            sdk_api_key="tf-sdk-key",
+            admin_api_key="tf-adm-key",
+            honeypot_api_key="tf-hp-key",
+            jwt_secret="tf-jwt-secret",
+            threat_feeds=[str(feed_file)],
+        )
+        app = create_app(cfg)
+        with TestClient(app) as client:
+            r_blocked = client.post(
+                "/api/v1/inspect",
+                headers={"X-Aegis-SDK-Key": "tf-sdk-key"},
+                json={"service_name": "edge-api", "client_ip": "192.0.2.88", "method": "GET", "path": "/api/health"},
+            )
+            assert r_blocked.status_code == 200
+            body = r_blocked.json()
+            assert body["decision"] == "BLOCKED"
+            assert body["attack_type"] == "threat_intel"
+
+            r_clean = client.post(
+                "/api/v1/inspect",
+                headers={"X-Aegis-SDK-Key": "tf-sdk-key"},
+                json={"service_name": "edge-api", "client_ip": "10.20.30.40", "method": "GET", "path": "/api/health"},
+            )
+            assert r_clean.status_code == 200
+            assert r_clean.json()["decision"] == "ALLOW"
+
+            metrics_txt = client.get("/metrics").text
+            assert "aegis_threat_feed_blocks_total" in metrics_txt
 
 
 def test_v3_cli_init_and_doctor():

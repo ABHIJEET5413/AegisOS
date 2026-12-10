@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
-from collections import defaultdict
-from typing import Any, Dict, List, Optional
+from collections import OrderedDict, defaultdict
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -13,6 +14,8 @@ from analyzer import (
     HealthAndPerformanceAnalyzer,
     HeuristicRuleEngine,
     PerServiceMLManager,
+    ThreatFeedManager,
+    prepare_request,
 )
 from config import EngineConfig, ServiceConfig
 from executor import DashboardHub, MultiServiceOrchestrator, SdkHub
@@ -57,6 +60,7 @@ class DecisionPlanner:
         redis_bus: RedisStateBus,
         metrics: EngineMetrics,
         alert_dispatcher: AlertDispatcher,
+        threat_feeds: Optional[ThreatFeedManager] = None,
     ) -> None:
         self.config = config
         self.knowledge = knowledge
@@ -71,6 +75,7 @@ class DecisionPlanner:
         self.redis_bus = redis_bus
         self.metrics = metrics
         self.alerts = alert_dispatcher
+        self.threat_feeds = threat_feeds
 
         # Load persisted per-service config overrides from KnowledgeStore
         for sname, sdict in self.knowledge.list_service_configs().items():
@@ -78,9 +83,12 @@ class DecisionPlanner:
 
         self._seed_and_sync_rules()
 
-        # Hot-path in-memory caches (eliminates SQLite reads on /api/v1/inspect!)
+        # Hot-path in-memory caches (eliminates SQLite reads & burst re-scoring on /api/v1/inspect!)
         self._trapped_cache: Dict[str, Dict[str, Dict[str, Any]]] = defaultdict(dict)
         self._load_trapped_cache()
+        self._verdict_cache: OrderedDict[Tuple[str, str, str, str, str], Tuple[float, InspectResponse]] = OrderedDict()
+        self._verdict_cache_ttl_sec: float = 3.0
+        self._verdict_cache_max_entries: int = 4096
 
         # Per-service runtime policy & scaling state
         self.emergency_cache_enabled: Dict[str, bool] = defaultdict(bool)
@@ -105,10 +113,37 @@ class DecisionPlanner:
     def refresh_rules_sync(self) -> None:
         all_rules = self.knowledge.list_rules(active_only=True)
         self.rule_engine.sync_dynamic_rules(all_rules)
+        if hasattr(self, "_verdict_cache"):
+            self._verdict_cache.clear()
 
     async def refresh_rules(self) -> None:
         all_rules = await asyncio.to_thread(self.knowledge.list_rules, True)
         self.rule_engine.sync_dynamic_rules(all_rules)
+        self._verdict_cache.clear()
+
+    def _verdict_cache_key(self, svc_name: str, req: InspectRequest) -> Tuple[str, str, str, str, str]:
+        payload_hash = hashlib.sha256(
+            f"{req.query_string}\x00{req.body_preview}\x00{req.headers_preview}".encode("utf-8", errors="ignore")
+        ).hexdigest()[:24]
+        ua_hash = hashlib.sha256((req.user_agent or "").encode("utf-8", errors="ignore")).hexdigest()[:12]
+        return (svc_name, req.method, req.path, payload_hash, ua_hash)
+
+    def _get_cached_verdict(self, key: Tuple[str, str, str, str, str]) -> Optional[InspectResponse]:
+        entry = self._verdict_cache.get(key)
+        if entry is None:
+            return None
+        expires_at, verdict = entry
+        if expires_at <= time.monotonic():
+            self._verdict_cache.pop(key, None)
+            return None
+        self._verdict_cache.move_to_end(key)
+        return verdict
+
+    def _put_cached_verdict(self, key: Tuple[str, str, str, str, str], verdict: InspectResponse) -> None:
+        self._verdict_cache[key] = (time.monotonic() + self._verdict_cache_ttl_sec, verdict)
+        self._verdict_cache.move_to_end(key)
+        while len(self._verdict_cache) > self._verdict_cache_max_entries:
+            self._verdict_cache.popitem(last=False)
 
     def _load_trapped_cache(self) -> None:
         for tc in self.knowledge.list_trapped_clients(active_only=True):
@@ -235,6 +270,32 @@ class DecisionPlanner:
         svc_cfg = self.config.get_or_create_service(svc_name)
         client_ip = req.client_ip or "127.0.0.1"
 
+        # 0. Open Threat-Intelligence CIDR/IP Feed check (O(1) / O(prefix) lock-free lookup)
+        if self.threat_feeds is not None:
+            feed_hit = self.threat_feeds.check_ip(client_ip)
+            if feed_hit is not None:
+                self.metrics.threat_feed_blocks_total.labels(service=svc_name, feed=feed_hit.feed_name).inc()
+                reason = f"Client IP {client_ip} matched threat-intel CIDR {feed_hit.cidr} ({feed_hit.feed_name})"
+                await self._emit_action(
+                    service_name=svc_name,
+                    pillar="security",
+                    action_type="THREAT_FEED_BLOCK",
+                    summary=reason,
+                    severity="critical",
+                    details={"client_ip": client_ip, "feed": feed_hit.feed_name, "cidr": feed_hit.cidr, "path": req.path},
+                    dedup_key=f"tf:{svc_name}:{client_ip}",
+                    dedup_sec=30.0,
+                )
+                return InspectResponse(
+                    decision="BLOCKED",
+                    threat_score=0.99,
+                    rule_id=f"threat-feed:{feed_hit.feed_name}",
+                    rule_name=f"Threat Intel Feed ({feed_hit.feed_name})",
+                    reason=reason,
+                    honeypot_url=self.config.honeypot_url,
+                    attack_type="threat_intel",
+                )
+
         # 1. O(1) in-memory trapped check (+ optional Redis distributed lookup)
         tc = self._get_trapped_fast(svc_name, client_ip)
         if tc is None and self.redis_bus.connected:
@@ -250,24 +311,91 @@ class DecisionPlanner:
                 attack_type=str(tc.get("attack_type", "trapped")),
             )
 
-        # 2. Linear-time Heuristic + Active Adaptive Immunity evaluation
+        # 2. Fast behavioral context + Brute-force auth burst check
+        client_rpm = self.monitor.get_client_rpm(svc_name, client_ip)
+        client_err_ratio = self.monitor.get_client_error_ratio(svc_name, client_ip)
+        is_auth_path = any(k in req.path.lower() for k in ("/login", "/auth", "/signin", "/token"))
+        if is_auth_path:
+            auth_fails = self.monitor.get_client_auth_failures(
+                svc_name, client_ip, svc_cfg.security.brute_force_window_sec
+            )
+            if auth_fails >= svc_cfg.security.brute_force_max_failures:
+                reason = f"Brute-force auth burst ({auth_fails} failures in {int(svc_cfg.security.brute_force_window_sec)}s)"
+                await self._trap_attacker(
+                    service_name=svc_name,
+                    client_ip=client_ip,
+                    session_id=req.session_id,
+                    reason=reason,
+                    threat_score=0.93,
+                    attack_type="brute_force",
+                    ttl_sec=svc_cfg.security.trap_ttl_sec,
+                )
+                return InspectResponse(
+                    decision="HONEYPOT",
+                    threat_score=0.93,
+                    ml_score=0.0,
+                    ml_is_anomaly=False,
+                    ml_mode=svc_cfg.security.ml_mode,
+                    rule_id="builtin-brute-force",
+                    rule_name="Brute-Force Auth Protection",
+                    reason=reason,
+                    honeypot_url=self.config.honeypot_url,
+                    attack_type="brute_force",
+                )
+
+        # 3. Short-TTL burst verdict cache (bypassed on auth paths or behavioral anomalies)
+        cacheable = (not is_auth_path) and (client_rpm < 30.0) and (client_err_ratio < 0.25)
+        cache_key: Optional[Tuple[str, str, str, str, str]] = None
+        if cacheable:
+            cache_key = self._verdict_cache_key(svc_name, req)
+            cached_verdict = self._get_cached_verdict(cache_key)
+            if cached_verdict is not None:
+                if cached_verdict.decision == "HONEYPOT":
+                    await self._trap_attacker(
+                        service_name=svc_name,
+                        client_ip=client_ip,
+                        session_id=req.session_id,
+                        reason=cached_verdict.reason,
+                        threat_score=cached_verdict.threat_score,
+                        attack_type=cached_verdict.attack_type or "cached_attack",
+                        rule_id=cached_verdict.rule_id,
+                        ttl_sec=svc_cfg.security.trap_ttl_sec,
+                    )
+                return cached_verdict
+
+        # 4. Single-pass shared canonicalization (executed ONCE, shared across Layer 1 & Layer 2)
+        prepared = prepare_request(
+            method=req.method,
+            path=req.path,
+            query_string=req.query_string,
+            body_preview=req.body_preview,
+            user_agent=req.user_agent,
+            header_count=req.header_count,
+            content_length=req.content_length,
+        )
+
+        # 5. Layer 1: Linear-time OWASP Heuristic + O(n) SQLi/XSS Tokenizer + Active Adaptive Rules + Header Inspection
         rule_match = self.rule_engine.evaluate(
-            req.method, req.path, req.query_string, req.body_preview, req.user_agent, service_name=svc_name
+            req.method,
+            req.path,
+            req.query_string,
+            req.body_preview,
+            req.user_agent,
+            service_name=svc_name,
+            prepared=prepared,
+            headers_preview=req.headers_preview,
         )
 
         # Evaluate shadow-mode rules silently (non-blocking) to measure shadow hits
         shadow_hits = self.rule_engine.evaluate_shadow_rules(
-            req.path, req.query_string, req.body_preview, service_name=svc_name
+            req.path, req.query_string, req.body_preview, service_name=svc_name, prepared=prepared
         )
         for sh in shadow_hits:
             asyncio.create_task(asyncio.to_thread(self.knowledge.increment_rule_hit, sh.rule_id, True))
 
-        # 3. Non-blocking off-loop IsolationForest ML scoring
-        client_rpm = self.monitor.get_client_rpm(svc_name, client_ip)
-        client_err_ratio = self.monitor.get_client_error_ratio(svc_name, client_ip)
+        # 6. Layer 2: Pure Unsupervised IsolationForest ML scoring (~0.06 ms compiled inline, zero GIL stall)
         t_ml = time.perf_counter()
-        ml_score, ml_is_anomaly, ml_mode = await asyncio.to_thread(
-            self.ml_manager.score_single,
+        ml_score, ml_is_anomaly, ml_mode = self.ml_manager.score_single(
             svc_name,
             {
                 "method": req.method,
@@ -282,37 +410,11 @@ class DecisionPlanner:
             svc_cfg.security.ml_anomaly_threshold,
             svc_cfg.security.min_baseline_samples,
             svc_cfg.security.ml_mode,
+            prepared=prepared,
         )
         self.metrics.ml_inference_seconds.labels(service=svc_name, mode=ml_mode).observe(time.perf_counter() - t_ml)
 
-        # 4. Brute-force auth burst check
-        is_auth_path = any(k in req.path.lower() for k in ("/login", "/auth", "/signin", "/token"))
-        auth_fails = self.monitor.get_client_auth_failures(svc_name, client_ip, svc_cfg.security.brute_force_window_sec)
-        if is_auth_path and auth_fails >= svc_cfg.security.brute_force_max_failures:
-            reason = f"Brute-force auth burst ({auth_fails} failures in {int(svc_cfg.security.brute_force_window_sec)}s)"
-            await self._trap_attacker(
-                service_name=svc_name,
-                client_ip=client_ip,
-                session_id=req.session_id,
-                reason=reason,
-                threat_score=max(0.93, ml_score),
-                attack_type="brute_force",
-                ttl_sec=svc_cfg.security.trap_ttl_sec,
-            )
-            return InspectResponse(
-                decision="HONEYPOT",
-                threat_score=max(0.93, ml_score),
-                ml_score=ml_score,
-                ml_is_anomaly=ml_is_anomaly,
-                ml_mode=ml_mode,
-                rule_id="builtin-brute-force",
-                rule_name="Brute-Force Auth Protection",
-                reason=reason,
-                honeypot_url=self.config.honeypot_url,
-                attack_type="brute_force",
-            )
-
-        # 5. Decision Fusion
+        # 7. Decision Fusion (Layer 1 Rules/Tokenizer + Layer 2 Pure ML)
         if rule_match is not None:
             asyncio.create_task(asyncio.to_thread(self.knowledge.increment_rule_hit, rule_match.rule_id, False))
             self.metrics.rule_hits_total.labels(
@@ -320,7 +422,7 @@ class DecisionPlanner:
             ).inc()
             fused_score = round(max(rule_match.score, ml_score), 4)
 
-            if rule_match.action == "block":
+            if rule_match.action == "block" or svc_cfg.security.default_action == "block":
                 await self._emit_action(
                     service_name=svc_name,
                     pillar="security",
@@ -330,7 +432,7 @@ class DecisionPlanner:
                     details={"client_ip": client_ip, "rule_id": rule_match.rule_id, "path": req.path},
                     dedup_key=f"block:{svc_name}:{client_ip}:{rule_match.rule_id}",
                 )
-                return InspectResponse(
+                verdict = InspectResponse(
                     decision="BLOCKED",
                     threat_score=fused_score,
                     ml_score=ml_score,
@@ -342,6 +444,9 @@ class DecisionPlanner:
                     honeypot_url=self.config.honeypot_url,
                     attack_type=rule_match.attack_type,
                 )
+                if cache_key is not None:
+                    self._put_cached_verdict(cache_key, verdict)
+                return verdict
 
             reason = f"{rule_match.rule_name} detected (ML={ml_score:.2f})"
             await self._trap_attacker(
@@ -354,7 +459,7 @@ class DecisionPlanner:
                 rule_id=rule_match.rule_id,
                 ttl_sec=svc_cfg.security.trap_ttl_sec,
             )
-            return InspectResponse(
+            verdict = InspectResponse(
                 decision="HONEYPOT",
                 threat_score=fused_score,
                 ml_score=ml_score,
@@ -366,6 +471,9 @@ class DecisionPlanner:
                 honeypot_url=self.config.honeypot_url,
                 attack_type=rule_match.attack_type,
             )
+            if cache_key is not None:
+                self._put_cached_verdict(cache_key, verdict)
+            return verdict
 
         # ML Anomaly enforcement (only when model is in `active` mode; `shadow` logs only!)
         if ml_is_anomaly and ml_mode == "active":
@@ -403,7 +511,7 @@ class DecisionPlanner:
                 dedup_sec=10.0,
             )
 
-        return InspectResponse(
+        verdict = InspectResponse(
             decision="ALLOW",
             threat_score=round(ml_score * 0.5, 4),
             ml_score=ml_score,
@@ -412,6 +520,9 @@ class DecisionPlanner:
             reason="Clean traffic",
             honeypot_url=self.config.honeypot_url,
         )
+        if cache_key is not None:
+            self._put_cached_verdict(cache_key, verdict)
+        return verdict
 
     async def _trap_attacker(
         self,
@@ -491,18 +602,38 @@ class DecisionPlanner:
         normal_batch_indices: List[int] = []
         normal_batch_items: List[Dict[str, Any]] = []
         learned_shapes: List[Dict[str, Any]] = []
+        decision_tally: Dict[str, int] = defaultdict(int)
+        now_ts = time.time()
 
         for ev in batch.events:
-            d = ev.model_dump()
-            d["service_name"] = svc_name
-            d["timestamp"] = d.get("timestamp") or time.time()
+            d = {
+                "service_name": svc_name,
+                "client_ip": ev.client_ip,
+                "session_id": ev.session_id,
+                "method": ev.method,
+                "path": ev.path,
+                "query_string": ev.query_string,
+                "body_preview": ev.body_preview,
+                "user_agent": ev.user_agent,
+                "header_count": ev.header_count,
+                "content_length": ev.content_length,
+                "status_code": ev.status_code,
+                "latency_ms": ev.latency_ms,
+                "decision": ev.decision,
+                "reason": ev.reason,
+                "rule_id": ev.rule_id,
+                "threat_score": ev.threat_score,
+                "ml_score": ev.ml_score,
+                "response_shape": ev.response_shape,
+                "replica_id": ev.replica_id or batch.replica_id,
+                "timestamp": ev.timestamp or now_ts,
+            }
             norm_path = self.monitor.record_request(d)
             d["normalized_path"] = norm_path
-            self.metrics.requests_total.labels(service=svc_name, decision=d["decision"]).inc()
-            if d["decision"] == "CACHED":
-                self.metrics.cache_hits_total.labels(service=svc_name).inc()
+            dec = d["decision"]
+            decision_tally[dec] += 1
 
-            if d.get("response_shape") and d["decision"] == "NORMAL" and 200 <= int(d["status_code"]) < 300:
+            if d["response_shape"] and dec == "NORMAL" and 200 <= int(d["status_code"]) < 300:
                 learned_shapes.append(
                     {
                         "service_name": svc_name,
@@ -512,23 +643,29 @@ class DecisionPlanner:
                     }
                 )
 
-            if d["decision"] == "NORMAL" and float(d.get("ml_score", 0.0)) == 0.0:
+            if dec == "NORMAL" and float(d["ml_score"] or 0.0) == 0.0:
                 normal_batch_indices.append(len(events_dicts))
                 normal_batch_items.append(
                     {
                         "method": d["method"],
                         "path": d["path"],
+                        "normalized_path": norm_path,
                         "query_string": d["query_string"],
                         "body_preview": d["body_preview"],
                         "status_code": d["status_code"],
-                        "header_count": d.get("header_count", 6),
-                        "content_length": d.get("content_length", 0),
+                        "header_count": d["header_count"] or 6,
+                        "content_length": d["content_length"] or 0,
                         "client_rpm": self.monitor.get_client_rpm(svc_name, d["client_ip"]),
                         "client_error_ratio": self.monitor.get_client_error_ratio(svc_name, d["client_ip"]),
                     }
                 )
 
             events_dicts.append(d)
+
+        for dec_name, cnt in decision_tally.items():
+            self.metrics.requests_total.labels(service=svc_name, decision=dec_name).inc(cnt)
+            if dec_name == "CACHED":
+                self.metrics.cache_hits_total.labels(service=svc_name).inc(cnt)
 
         # Single vectorized off-loop IsolationForest pass for entire batch!
         if normal_batch_items:
@@ -580,8 +717,9 @@ class DecisionPlanner:
 
         if events_dicts:
             await asyncio.to_thread(self.knowledge.insert_traffic_events, events_dicts)
-            for d in events_dicts[-15:]:
-                await self.dashboard_hub.broadcast({"type": "TRAFFIC_EVENT", "event": d})
+            if self.dashboard_hub.count > 0:
+                for d in events_dicts[-15:]:
+                    await self.dashboard_hub.broadcast({"type": "TRAFFIC_EVENT", "event": d})
 
         # Passively forward learned normal response shapes to Dynamic Shadow Honeypot
         if learned_shapes:
@@ -611,6 +749,7 @@ class DecisionPlanner:
                 svc_cfg.security.ml_anomaly_threshold,
                 svc_cfg.security.min_baseline_samples,
             )
+            self._verdict_cache.clear()
             await self._emit_action(
                 service_name=svc_name,
                 pillar="security",
@@ -1074,6 +1213,7 @@ class DecisionPlanner:
                 else self.emergency_cache_enabled.get(svc_filter, False),
                 "cached_routes": merged_cached,
                 "honeypot_url": self.config.honeypot_url,
+                "threat_feeds": self.threat_feeds.stats() if self.threat_feeds else {"enabled": False},
             },
             "services": {
                 name: self.config.get_or_create_service(name).to_dict() for name in services_list

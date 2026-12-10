@@ -322,6 +322,10 @@ class KnowledgeStore:
             if self.backend == "sqlite":
                 self._current_conn().execute("PRAGMA journal_mode = WAL;")
                 self._current_conn().execute("PRAGMA synchronous = NORMAL;")
+                self._current_conn().execute("PRAGMA temp_store = MEMORY;")
+                self._current_conn().execute("PRAGMA cache_size = -16000;")
+                self._current_conn().execute("PRAGMA mmap_size = 67108864;")
+                self._current_conn().execute("PRAGMA busy_timeout = 5000;")
             for stmt in statements:
                 self._exec(stmt)
             self._commit()

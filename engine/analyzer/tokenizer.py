@@ -457,6 +457,12 @@ def detect_sqli(text: str) -> Optional[LexicalDetection]:
     """
     if not text or len(text) < 4:
         return None
+    # Ultra-fast O(n) C-speed pre-screen: skip tokenization on plain alphanumeric queries/paths
+    # containing no SQL breakout characters or structural SQL keywords
+    if not any(ch in text for ch in ("'", '"', ";", "--", "#", "/*", "(", "=")):
+        low = text.lower()
+        if not any(kw in low for kw in ("union", "select", "drop", "sleep", "waitfor", "outfile", "information_schema", "sqlite_master")):
+            return None
 
     for fragment in _extract_candidate_fragments(text):
         # Also inspect URL query parameter values individually so `?q=val&page=2` isolates `val` cleanly
@@ -703,6 +709,9 @@ def detect_xss(text: str) -> Optional[LexicalDetection]:
     GraphQL, JSON, and JWTs.
     """
     if not text or len(text) < 5:
+        return None
+    # Fast-path O(n) C-speed short-circuit: XSS contexts require '<', '=', or ':'
+    if "<" not in text and "=" not in text and ":" not in text:
         return None
 
     # Strip benign angle-bracket emails (`Name <user@domain.com>`) before HTML tag analysis

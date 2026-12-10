@@ -133,6 +133,12 @@ class EngineMetrics:
             ["service"],
             registry=self.registry,
         )
+        self.threat_feed_blocks_total = Counter(
+            "aegis_threat_feed_blocks_total",
+            "Total requests blocked by open threat-intelligence CIDR/IP feeds",
+            ["service", "feed"],
+            registry=self.registry,
+        )
 
     def render_prometheus(self) -> bytes:
         return generate_latest(self.registry)

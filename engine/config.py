@@ -35,6 +35,7 @@ class ServiceSecurityConfig:
     trap_ttl_sec: int = 900
     rule_governance: str = "shadow"  # auto_deploy | shadow | approval_required
     shadow_rule_duration_sec: float = 300.0
+    default_action: str = "honeypot"  # honeypot | block
 
 
 @dataclass
@@ -110,6 +111,7 @@ class ServiceConfig:
                 "trap_ttl_sec": self.security.trap_ttl_sec,
                 "rule_governance": self.security.rule_governance,
                 "shadow_rule_duration_sec": self.security.shadow_rule_duration_sec,
+                "default_action": self.security.default_action,
             },
             "performance": {
                 "slow_endpoint_p95_ms": self.performance.slow_endpoint_p95_ms,
@@ -168,6 +170,9 @@ class ServiceConfig:
                 trap_ttl_sec=int(sec.get("trap_ttl_sec", 900)),
                 rule_governance=str(sec.get("rule_governance", "shadow")).lower(),
                 shadow_rule_duration_sec=float(sec.get("shadow_rule_duration_sec", 300.0)),
+                default_action=str(
+                    sec.get("default_action", os.getenv("AEGIS_DEFAULT_RULE_ACTION", "honeypot"))
+                ).lower(),
             ),
             performance=ServicePerformanceConfig(
                 slow_endpoint_p95_ms=float(perf.get("slow_endpoint_p95_ms", 250.0)),
@@ -227,6 +232,10 @@ class EngineConfig:
     redis_url: str = ""
     redis_key_prefix: str = "aegis"
 
+    # Open Threat-Intelligence CIDR/IP Feeds (zero paid API keys)
+    threat_feeds: List[str] = field(default_factory=list)
+    threat_feed_refresh_sec: float = 3600.0
+
     # Monitor & Orchestration global loop timings
     health_poll_interval_sec: float = 2.0
     control_loop_interval_sec: float = 1.5
@@ -245,7 +254,14 @@ class EngineConfig:
     def get_or_create_service(self, service_name: str) -> ServiceConfig:
         key = (service_name or "default").strip() or "default"
         if key not in self.services:
-            self.services[key] = ServiceConfig(name=key, driver="passive")
+            default_act = os.getenv("AEGIS_DEFAULT_RULE_ACTION", "honeypot").lower()
+            if default_act not in ("honeypot", "block"):
+                default_act = "honeypot"
+            self.services[key] = ServiceConfig(
+                name=key,
+                driver="passive",
+                security=ServiceSecurityConfig(default_action=default_act),
+            )
         return self.services[key]
 
     def validate_security(self) -> None:
@@ -288,6 +304,14 @@ def _parse_cors_origins(raw: Any) -> List[str]:
     if isinstance(raw, str):
         return [x.strip() for x in raw.split(",") if x.strip() and x.strip() != "*"]
     return ["http://localhost:3001"]
+
+
+def _parse_str_list(raw: Any) -> List[str]:
+    if isinstance(raw, list):
+        return [str(x).strip() for x in raw if str(x).strip()]
+    if isinstance(raw, str):
+        return [x.strip() for x in raw.split(",") if x.strip()]
+    return []
 
 
 def load_config(config_file: Optional[str] = None) -> EngineConfig:
@@ -333,6 +357,10 @@ def load_config(config_file: Optional[str] = None) -> EngineConfig:
         prune_interval_seconds=int(os.getenv("PRUNE_INTERVAL_SECONDS", str(st_cfg.get("prune_interval_seconds", 300)))),
         redis_url=os.getenv("REDIS_URL", str(rd_cfg.get("url", ""))),
         redis_key_prefix=os.getenv("REDIS_KEY_PREFIX", str(rd_cfg.get("key_prefix", "aegis"))),
+        threat_feeds=_parse_str_list(os.getenv("AEGIS_THREAT_FEEDS") or sec_cfg.get("threat_feeds") or []),
+        threat_feed_refresh_sec=float(
+            os.getenv("AEGIS_THREAT_FEED_REFRESH_SEC", str(sec_cfg.get("threat_feed_refresh_sec", 3600.0)))
+        ),
         health_poll_interval_sec=float(os.getenv("HEALTH_POLL_INTERVAL_SEC", "2.0")),
         control_loop_interval_sec=float(os.getenv("CONTROL_LOOP_INTERVAL_SEC", "1.5")),
         max_tracked_clients=int(os.getenv("MAX_TRACKED_CLIENTS", "25000")),

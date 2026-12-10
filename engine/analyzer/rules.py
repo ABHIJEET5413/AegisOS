@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-from .canonicalizer import CanonicalResult, canonicalize
+from .canonicalizer import CanonicalResult, PreparedRequest, canonicalize, prepare_request
 from .redos import extract_literal_hint, is_redos_safe
 from .tokenizer import analyze_lexical_threats
 
@@ -455,7 +455,23 @@ class HeuristicRuleEngine:
                     )
         return None
 
-    def evaluate(
+    def _extra_header_candidates(self, user_agent: str, headers_preview: str) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+        raw = f"{user_agent or ''} {headers_preview or ''}".strip()
+        if not raw:
+            return (), ()
+        # Fast-path skip for standard benign User-Agents without injection metacharacters
+        if not any(ch in raw for ch in ("'", '"', "<", ">", "$", "{", "(", ";", "|", "`", "%", "\\", "..", "\r", "\n", "/*")):
+            return (), ()
+        c = canonicalize(raw)
+        cands = [c.canonical]
+        if c.comment_collapsed and c.comment_collapsed != c.canonical:
+            cands.append(c.comment_collapsed)
+        if raw != c.canonical:
+            cands.append(raw)
+        t = tuple(cands)
+        return t, tuple(x.lower() for x in t)
+
+    def evaluate_rules_only(
         self,
         method: str,
         path: str,
@@ -463,22 +479,60 @@ class HeuristicRuleEngine:
         body_preview: str,
         user_agent: str = "",
         service_name: str = "default",
+        prepared: Optional[PreparedRequest] = None,
+        headers_preview: str = "",
     ) -> Optional[RuleMatch]:
-        raw_blob = f"{path}?{query_string} {body_preview}".strip()
-        canon, candidates, lower_candidates = self._build_candidates(raw_blob)
+        """Evaluates ONLY Layer 1a (Active Dynamic + 26 Builtin OWASP Rules + Header/UA Inspection), excluding lexical tokenizer."""
+        prep = prepared or prepare_request(method, path, query_string, body_preview, user_agent)
 
-        # 1. Active dynamic rules (Adaptive Immunity / Admin manual rules)
-        hit = self._match_list(self._compiled_active_dynamic, service_name, candidates, lower_candidates)
+        cands = prep.candidates
+        low_cands = prep.lower_candidates
+        hdr_cands, hdr_low = self._extra_header_candidates(prep.user_agent, headers_preview)
+        if hdr_cands:
+            cands = cands + hdr_cands
+            low_cands = low_cands + hdr_low
+
+        hit = self._match_list(self._compiled_active_dynamic, service_name, cands, low_cands)
         if hit is not None:
             return hit
 
-        # 2. Builtin OWASP v3.0 heuristic suite (26 ReDoS-verified rules)
-        hit = self._match_list(self._compiled_builtin, service_name, candidates, lower_candidates)
+        hit = self._match_list(self._compiled_builtin, service_name, cands, low_cands)
         if hit is not None:
             return hit
 
-        # 3. Deterministic libinjection-style SQLi & XSS lexical grammar tokenizer
-        lex_hit, _, _ = analyze_lexical_threats(canon.canonical, canon.comment_collapsed)
+        ua_l = (prep.user_agent or "").lower()
+        if ua_l:
+            for scanner in ("sqlmap", "nikto", "acunetix", "nessus", "masscan", "hydra", "dirbuster", "nuclei", "wfuzz", "gobuster"):
+                if scanner in ua_l:
+                    return RuleMatch(
+                        rule_id="builtin-scanner-ua",
+                        rule_name=f"Automated Exploit Scanner ({scanner})",
+                        attack_type="scanner",
+                        action="honeypot",
+                        severity="high",
+                        score=0.92,
+                        source="builtin",
+                        status="active",
+                        matched_text=scanner,
+                    )
+        return None
+
+    def evaluate_tokenizer_only(
+        self,
+        method: str,
+        path: str,
+        query_string: str,
+        body_preview: str,
+        prepared: Optional[PreparedRequest] = None,
+        headers_preview: str = "",
+    ) -> Optional[RuleMatch]:
+        """Evaluates ONLY Layer 1b (Deterministic O(n) SQLi & XSS Lexical Grammar Tokenizer)."""
+        prep = prepared or prepare_request(method, path, query_string, body_preview)
+        lex_hit, _, _ = analyze_lexical_threats(prep.canon.canonical, prep.canon.comment_collapsed)
+        if lex_hit is None and headers_preview:
+            hdr_cands, _ = self._extra_header_candidates("", headers_preview)
+            if hdr_cands:
+                lex_hit, _, _ = analyze_lexical_threats(hdr_cands[0], hdr_cands[1] if len(hdr_cands) > 1 else hdr_cands[0])
         if lex_hit is not None:
             return RuleMatch(
                 rule_id=f"tokenizer-{lex_hit.attack_type}",
@@ -491,24 +545,39 @@ class HeuristicRuleEngine:
                 status="active",
                 matched_text=lex_hit.reason[:120],
             )
-
-        # 4. Known exploit scanner User-Agents
-        ua_l = (user_agent or "").lower()
-        for scanner in ("sqlmap", "nikto", "acunetix", "nessus", "masscan", "hydra", "dirbuster", "nuclei", "wfuzz", "gobuster"):
-            if scanner in ua_l:
-                return RuleMatch(
-                    rule_id="builtin-scanner-ua",
-                    rule_name=f"Automated Exploit Scanner ({scanner})",
-                    attack_type="scanner",
-                    action="honeypot",
-                    severity="high",
-                    score=0.92,
-                    source="builtin",
-                    status="active",
-                    matched_text=scanner,
-                )
-
         return None
+
+    def evaluate(
+        self,
+        method: str,
+        path: str,
+        query_string: str,
+        body_preview: str,
+        user_agent: str = "",
+        service_name: str = "default",
+        prepared: Optional[PreparedRequest] = None,
+        headers_preview: str = "",
+    ) -> Optional[RuleMatch]:
+        prep = prepared or prepare_request(method, path, query_string, body_preview, user_agent)
+
+        # 1. Layer 1a: Active Dynamic + 26 Builtin OWASP Rules + Exploit Scanner UA + Header Inspection
+        hit = self.evaluate_rules_only(
+            method,
+            path,
+            query_string,
+            body_preview,
+            user_agent,
+            service_name=service_name,
+            prepared=prep,
+            headers_preview=headers_preview,
+        )
+        if hit is not None:
+            return hit
+
+        # 2. Layer 1b: Deterministic O(n) libinjection-style SQLi & XSS Lexical Tokenizer
+        return self.evaluate_tokenizer_only(
+            method, path, query_string, body_preview, prepared=prep, headers_preview=headers_preview
+        )
 
     def evaluate_shadow_rules(
         self,
@@ -516,19 +585,19 @@ class HeuristicRuleEngine:
         query_string: str,
         body_preview: str,
         service_name: str = "default",
+        prepared: Optional[PreparedRequest] = None,
     ) -> List[RuleMatch]:
         """Evaluates shadow-mode adaptive rules without blocking, to measure live false positives."""
         if not self._compiled_shadow_dynamic:
             return []
-        raw_blob = f"{path}?{query_string} {body_preview}".strip()
-        _, candidates, lower_candidates = self._build_candidates(raw_blob)
+        prep = prepared or prepare_request("GET", path, query_string, body_preview)
         matches: List[RuleMatch] = []
         for rule in self._compiled_shadow_dynamic:
             svc = rule.get("service_name", "*")
             if svc != "*" and svc != service_name:
                 continue
             hint = rule.get("literal_hint", "")
-            for text, low in zip(candidates, lower_candidates):
+            for text, low in zip(prep.candidates, prep.lower_candidates):
                 if hint and hint not in low:
                     continue
                 m = rule["regex"].search(text)

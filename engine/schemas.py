@@ -16,6 +16,7 @@ class InspectRequest(BaseModel):
     query_string: str = ""
     body_preview: str = ""
     user_agent: str = ""
+    headers_preview: str = ""
     header_count: int = 0
     content_length: int = 0
     replica_id: str = "unknown"
@@ -43,6 +44,7 @@ class TrafficEventIn(BaseModel):
     query_string: str = ""
     body_preview: str = ""
     user_agent: str = ""
+    headers_preview: str = ""
     header_count: int = 0
     content_length: int = 0
     status_code: int = 200

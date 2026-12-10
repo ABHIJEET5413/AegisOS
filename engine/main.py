@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import sys
 import uuid
 from contextlib import asynccontextmanager
@@ -12,6 +13,7 @@ from typing import Any, Dict, Optional
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 ENGINE_ROOT = Path(__file__).resolve().parent
 if str(ENGINE_ROOT) not in sys.path:
@@ -22,6 +24,7 @@ from analyzer import (
     HealthAndPerformanceAnalyzer,
     HeuristicRuleEngine,
     PerServiceMLManager,
+    ThreatFeedManager,
     extract_literal_hint,
     is_redos_safe,
 )
@@ -47,6 +50,41 @@ from security import AuthManager, constant_time_equals
 from state import RedisStateBus
 
 logger = logging.getLogger("aegis.engine")
+
+
+class CorrelationIdMiddleware:
+    """Zero-overhead pure ASGI correlation-ID middleware (avoids Starlette BaseHTTPMiddleware task-group overhead)."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        req_id = ""
+        for k, v in scope.get("headers") or ():
+            if k == b"x-request-id":
+                req_id = v.decode("latin-1", errors="ignore")
+                break
+        if not req_id:
+            req_id = uuid.uuid4().hex[:16]
+        req_id_bytes = req_id.encode("latin-1")
+        tok = set_request_id(req_id)
+
+        async def send_with_id(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers") or ())
+                headers.append((b"x-request-id", req_id_bytes))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_id)
+        finally:
+            from observability.metrics import _request_id_ctx
+
+            _request_id_ctx.reset(tok)
 
 
 def create_app(config: EngineConfig | None = None) -> FastAPI:
@@ -76,6 +114,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
     orchestrator = MultiServiceOrchestrator(cfg)
     redis_bus = RedisStateBus(cfg.redis_url, cfg.redis_key_prefix)
     alert_dispatcher = AlertDispatcher(cfg.alerting)
+    threat_feeds = ThreatFeedManager(cfg.threat_feeds, cfg.threat_feed_refresh_sec)
 
     planner = DecisionPlanner(
         config=cfg,
@@ -91,6 +130,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         redis_bus=redis_bus,
         metrics=metrics,
         alert_dispatcher=alert_dispatcher,
+        threat_feeds=threat_feeds,
     )
 
     bg_tasks: list[asyncio.Task[Any]] = []
@@ -137,10 +177,23 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
             except Exception as exc:
                 logger.warning("retention_loop error: %s", exc)
 
+    async def threat_feed_refresh_loop() -> None:
+        while True:
+            try:
+                await asyncio.sleep(max(30.0, cfg.threat_feed_refresh_sec))
+                await threat_feeds.refresh_all()
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                logger.warning("threat_feed_refresh_loop error: %s", exc)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         await redis_bus.connect()
         await redis_bus.start_subscriber(planner.handle_redis_sync_event)
+        if cfg.threat_feeds:
+            await threat_feeds.refresh_all()
+            bg_tasks.append(asyncio.create_task(threat_feed_refresh_loop()))
         await orchestrator.bootstrap()
         bg_tasks.append(asyncio.create_task(health_poll_loop()))
         bg_tasks.append(asyncio.create_task(control_loop()))
@@ -158,7 +211,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
 
     app = FastAPI(
         title="AegisOS Autonomous MAPE-K Engine",
-        version="2.0.0",
+        version="3.1.0",
         description="Production Multi-Service Autonomous Cyber-Immune & Self-Healing Control Plane",
         lifespan=lifespan,
     )
@@ -170,19 +223,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Aegis-Admin-Key", "X-Aegis-SDK-Key", "X-Request-ID"],
     )
-
-    @app.middleware("http")
-    async def correlation_id_middleware(request: Request, call_next):
-        req_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
-        tok = set_request_id(req_id)
-        try:
-            response = await call_next(request)
-            response.headers["X-Request-ID"] = req_id
-            return response
-        finally:
-            from observability.metrics import _request_id_ctx
-
-            _request_id_ctx.reset(tok)
+    app.add_middleware(CorrelationIdMiddleware)
 
     # Expose internal handles for testing and standalone runner
     app.state.config = cfg
@@ -197,6 +238,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
     app.state.planner = planner
     app.state.sdk_hub = sdk_hub
     app.state.dashboard_hub = dashboard_hub
+    app.state.threat_feeds = threat_feeds
 
     # ---- Public Liveness & Observability ----
     @app.get("/health")
@@ -204,11 +246,12 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         return {
             "status": "healthy",
             "service": "aegis-engine",
-            "version": "3.0.0",
+            "version": "3.1.0",
             "environment": cfg.environment,
             "storage_backend": knowledge.backend,
             "storage_pool": knowledge.pool_stats(),
             "redis_connected": redis_bus.connected,
+            "threat_feeds": threat_feeds.stats(),
             "drivers": orchestrator.driver_capabilities(),
             "connected_sdks": sdk_hub.count,
             "active_replicas": orchestrator.healthy_replica_count(),
@@ -309,6 +352,8 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         await planner.refresh_rules()
         if rule["status"] == "active":
             await sdk_hub.broadcast({"type": "RULE_DEPLOY", "rule": rule}, service_name=rule["service_name"])
+            if redis_bus.connected:
+                await redis_bus.publish_sync_event("RULE_SYNC", {"rule": rule})
         await dashboard_hub.broadcast({"type": "RULE_DEPLOYED", "rule": rule})
         return {"created": True, "rule": rule}
 
@@ -348,6 +393,11 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
                 if redis_bus.connected:
                     await redis_bus.delete_trapped_client(sname, client_ip)
         await sdk_hub.broadcast({"type": "UNTRAP_CLIENT", "client_ip": client_ip}, service_name=service_name)
+        if redis_bus.connected:
+            await redis_bus.publish_sync_event(
+                "UNTRAP_CLIENT",
+                {"service_name": service_name or "*", "client_ip": client_ip},
+            )
         return {"released": True, "client_ip": client_ip}
 
     @app.get("/api/v1/honeypot/logs", dependencies=[Depends(auth.require_admin)])
@@ -498,4 +548,11 @@ if __name__ == "__main__":
     import uvicorn
 
     cfg = load_config()
-    uvicorn.run(create_app(cfg), host=cfg.host, port=cfg.port, reload=False)
+    access_log = os.getenv("AEGIS_ACCESS_LOG", "false").lower() == "true"
+    uvicorn.run(
+        create_app(cfg),
+        host=cfg.host,
+        port=cfg.port,
+        reload=False,
+        access_log=access_log,
+    )

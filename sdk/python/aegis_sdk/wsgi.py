@@ -143,7 +143,8 @@ class AegisWSGIMiddleware:
         self.inspect_timeout_sec = inspect_timeout_sec
         self.trust_proxy = bool(trust_proxy)
         self.trusted_networks = compile_trusted_proxies(trusted_proxies or [])
-        self.max_inspect_bytes = max_inspect_bytes
+        raw_inspect = max_inspect_bytes if max_inspect_bytes != 65536 else int(os.getenv("AEGIS_MAX_INSPECT_BYTES", "65536"))
+        self.max_inspect_bytes = min(131072, max(1024, int(raw_inspect)))
         self.bg_enabled = not disable_background_sync
 
         self.rule_cache = RuleCache(honeypot_url=self.honeypot_url)

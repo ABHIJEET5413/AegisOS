@@ -306,6 +306,32 @@ def test_python_wsgi_middleware_padded_attack_streaming_upload_and_safe_cache():
         st_m, _, m_body = call_wsgi("GET", "/_aegis/metrics")
         assert st_m == 200
         assert b"aegis_sdk_requests_total" in m_body
+
+        # 5. Configurable 128 KB deep inspection window catches SQLi padded at offset 90 KB
+        wrapped_128k = AegisWSGIMiddleware(
+            sample_wsgi_app,
+            engine_url=f"http://127.0.0.1:{eng_port}",
+            api_key="wsgi-test-key",
+            service_name="flask-128k",
+            mode="autonomous",
+            max_inspect_bytes=131072,
+            disable_background_sync=True,
+        )
+        assert wrapped_128k.max_inspect_bytes == 131072
+        padded_90k = json.dumps({"pad": "A" * 90000, "x": "<script>alert(1)</script>", "tail": "B" * 50000}).encode("utf-8")
+        env_128 = {
+            "REQUEST_METHOD": "POST",
+            "PATH_INFO": "/api/v1/comments",
+            "QUERY_STRING": "",
+            "REMOTE_ADDR": "198.51.100.78",
+            "CONTENT_TYPE": "application/json",
+            "CONTENT_LENGTH": str(len(padded_90k)),
+            "wsgi.input": io.BytesIO(padded_90k),
+        }
+        st_holder_128 = []
+        list(wrapped_128k(env_128, lambda s, h, e=None: st_holder_128.append(int(s.split(" ", 1)[0]))))
+        assert st_holder_128[0] == 403
+        wrapped_128k.close()
         wrapped.close()
     finally:
         eng.shutdown()

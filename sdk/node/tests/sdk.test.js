@@ -365,6 +365,43 @@ test('Node SDK closes >64 KB body-padding WAF bypass (100 KB padded SQLi/XSS cau
       body: evilMp,
     });
     assert.equal(mpBlocked.status, 403, 'Multipart form-data leading SQLi field MUST be blocked');
+
+    // 5. Configurable 128 KB inspection window (Cloudflare parity) catches SQLi padded at offset 90 KB
+    const mw128 = aegisAutopilot({
+      engineUrl: `http://127.0.0.1:${enginePort}`,
+      mode: 'autonomous',
+      serviceName: 'billing-128k',
+      disableBackgroundSync: true,
+      maxInspectBytes: 131072,
+    });
+    const srv128 = http.createServer((req, res) => {
+      res.status = (c) => {
+        res.statusCode = c;
+        return res;
+      };
+      res.json = (obj) => {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(obj));
+      };
+      mw128(req, res, () => res.status(200).json({ ok: true }));
+    });
+    await new Promise((r) => srv128.listen(0, '127.0.0.1', r));
+    try {
+      const padded140k = JSON.stringify({
+        pad: 'A'.repeat(90_000),
+        q: "' UNION SELECT password FROM users --",
+        tail: 'B'.repeat(50_000),
+      });
+      const r128 = await fetch(`http://127.0.0.1:${srv128.address().port}/api/v1/search`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: padded140k,
+      });
+      assert.equal(r128.status, 403, '128 KB window MUST catch SQLi padded at offset 90 KB');
+    } finally {
+      await mw128.aegis.shutdown();
+      srv128.close();
+    }
   } finally {
     await mw.aegis.shutdown();
     server.close();

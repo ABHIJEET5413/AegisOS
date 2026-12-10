@@ -1,0 +1,71 @@
+{{- if .Values.honeypot.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "aegis-os.fullname" . }}-honeypot
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: aegis-honeypot
+    {{- include "aegis-os.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.honeypot.replicaCount }}
+  selector:
+    matchLabels:
+      app: aegis-honeypot
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app: aegis-honeypot
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- include "aegis-os.labels" . | nindent 8 }}
+    spec:
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: honeypot
+          image: "{{ .Values.global.imageRegistry }}/{{ .Values.honeypot.image.repository }}:{{ .Values.honeypot.image.tag }}"
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          ports:
+            - containerPort: {{ .Values.honeypot.port }}
+              name: http
+          envFrom:
+            - secretRef:
+                name: {{ include "aegis-os.secretName" . }}
+          env:
+            - name: AEGIS_ENV
+              value: {{ .Values.global.environment | quote }}
+            - name: HONEYPOT_PORT
+              value: {{ .Values.honeypot.port | quote }}
+            - name: AEGIS_ENGINE_URL
+              value: "http://{{ include "aegis-os.fullname" . }}-engine.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.engine.port }}"
+          volumeMounts:
+            - name: honeypot-data
+              mountPath: /app/data
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: {{ .Values.honeypot.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.honeypot.resources | nindent 12 }}
+      volumes:
+        - name: honeypot-data
+          emptyDir:
+            sizeLimit: 128Mi
+{{- end }}

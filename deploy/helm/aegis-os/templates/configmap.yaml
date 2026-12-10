@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "aegis-os.fullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aegis-os.labels" . | nindent 4 }}
+data:
+  aegis.yaml: |
+    environment: {{ .Values.global.environment }}
+    security:
+      cors_origins:
+        {{- toYaml .Values.corsOrigins | nindent 8 }}
+    storage:
+      retention_days: {{ .Values.storage.retentionDays }}
+      max_traffic_rows: {{ .Values.storage.maxTrafficRows }}
+      pg_pool_min: {{ .Values.storage.pgPoolMin }}
+      pg_pool_max: {{ .Values.storage.pgPoolMax }}
+      pg_pool_timeout: {{ .Values.storage.pgPoolTimeout }}
+    redis:
+      key_prefix: {{ .Values.redis.keyPrefix | quote }}
+    services:
+      {{- toYaml .Values.aegisConfig.services | nindent 6 }}

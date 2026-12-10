@@ -1,0 +1,35 @@
+{{- if and .Values.storage.persistence.enabled (not .Values.storage.databaseUrl) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "aegis-os.fullname" . }}-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aegis-os.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - {{ .Values.storage.persistence.accessMode }}
+  {{- if .Values.storage.persistence.storageClassName }}
+  storageClassName: {{ .Values.storage.persistence.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.storage.persistence.dataSize }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "aegis-os.fullname" . }}-models
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aegis-os.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - {{ .Values.storage.persistence.accessMode }}
+  {{- if .Values.storage.persistence.storageClassName }}
+  storageClassName: {{ .Values.storage.persistence.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.storage.persistence.modelsSize }}
+{{- end }}

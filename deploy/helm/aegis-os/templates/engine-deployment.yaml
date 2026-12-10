@@ -1,0 +1,119 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "aegis-os.fullname" . }}-engine
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: aegis-engine
+    {{- include "aegis-os.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.engine.hpa.enabled }}
+  replicas: {{ .Values.engine.replicaCount }}
+  {{- end }}
+  {{- if not .Values.storage.databaseUrl }}
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      app: aegis-engine
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app: aegis-engine
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- include "aegis-os.labels" . | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.engine.port | quote }}
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: {{ include "aegis-os.serviceAccountName" . }}
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: engine
+          image: "{{ .Values.global.imageRegistry }}/{{ .Values.engine.image.repository }}:{{ .Values.engine.image.tag }}"
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          ports:
+            - containerPort: {{ .Values.engine.port }}
+              name: http
+          envFrom:
+            - secretRef:
+                name: {{ include "aegis-os.secretName" . }}
+          env:
+            - name: AEGIS_ENV
+              value: {{ .Values.global.environment | quote }}
+            - name: AEGIS_CONFIG_FILE
+              value: "/etc/aegis/aegis.yaml"
+            - name: AEGIS_DATA_DIR
+              value: "/app/data"
+            - name: AEGIS_MODEL_DIR
+              value: "/app/models"
+            - name: TMPDIR
+              value: "/tmp"
+            - name: AEGIS_HONEYPOT_URL
+              value: "http://{{ include "aegis-os.fullname" . }}-honeypot.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.honeypot.port }}"
+            - name: GATEWAY_CONTROL_URL
+              value: "http://{{ include "aegis-os.fullname" . }}-gateway.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.gateway.controlPort }}"
+          volumeMounts:
+            - name: config
+              mountPath: /etc/aegis
+              readOnly: true
+            - name: data
+              mountPath: /app/data
+            - name: models
+              mountPath: /app/models
+            - name: tmp
+              mountPath: /tmp
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: {{ .Values.engine.port }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: {{ .Values.engine.port }}
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.engine.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "aegis-os.fullname" . }}-config
+        - name: data
+          {{- if and .Values.storage.persistence.enabled (not .Values.storage.databaseUrl) }}
+          persistentVolumeClaim:
+            claimName: {{ include "aegis-os.fullname" . }}-data
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: models
+          {{- if and .Values.storage.persistence.enabled (not .Values.storage.databaseUrl) }}
+          persistentVolumeClaim:
+            claimName: {{ include "aegis-os.fullname" . }}-models
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi

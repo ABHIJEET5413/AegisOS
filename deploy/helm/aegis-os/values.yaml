@@ -1,0 +1,165 @@
+# Default values for aegis-os v3.0.0
+global:
+  environment: production
+  imageRegistry: ghcr.io/aegis-os
+  imagePullPolicy: IfNotPresent
+  imagePullSecrets: []
+
+# Scoped credentials: in production, pass an existingSecret instead of inline values!
+credentials:
+  existingSecret: ""
+  sdkApiKey: ""
+  adminApiKey: ""
+  honeypotApiKey: ""
+  gatewayControlToken: ""
+  jwtSecret: ""
+
+# Storage & High Availability
+storage:
+  # Leave databaseUrl empty for zero-ops embedded SQLite WAL with PVCs.
+  # Set postgresql://user:pass@host:5432/aegis + redis.url for stateless HA multi-replica Engine.
+  databaseUrl: ""
+  pgPoolMin: 2
+  pgPoolMax: 16
+  pgPoolTimeout: 10
+  retentionDays: 30
+  maxTrafficRows: 500000
+  persistence:
+    enabled: true
+    storageClassName: ""
+    dataSize: 5Gi
+    modelsSize: 2Gi
+    accessMode: ReadWriteOnce
+
+redis:
+  url: ""
+  keyPrefix: "aegis"
+
+corsOrigins:
+  - "http://localhost:3001"
+
+engine:
+  replicaCount: 1
+  image:
+    repository: engine
+    tag: "3.0.0"
+  port: 9000
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  hpa:
+    enabled: false # Enable when storage.databaseUrl + redis.url are configured for HA
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 75
+
+gateway:
+  enabled: true
+  replicaCount: 2
+  image:
+    repository: gateway
+    tag: "3.0.0"
+  proxyPort: 8080
+  controlPort: 8081
+  maxBodyBytes: 10485760
+  trustedProxies: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  hpa:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+
+honeypot:
+  enabled: true
+  replicaCount: 2
+  image:
+    repository: honeypot
+    tag: "3.0.0"
+  port: 5000
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+dashboard:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: dashboard
+    tag: "3.0.0"
+  port: 3001
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+
+rbac:
+  create: true
+  serviceAccountName: aegis-engine
+  clusterWide: true
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+
+ingress:
+  enabled: false
+  className: nginx
+  annotations: {}
+  hosts:
+    - host: aegis.local
+      paths:
+        - path: /
+          pathType: Prefix
+          service: dashboard
+  tls: []
+
+serviceMonitor:
+  enabled: false
+  interval: 15s
+  scrapeTimeout: 10s
+  labels: {}
+
+# Multi-service AegisOS configuration rendered into /etc/aegis/aegis.yaml
+aegisConfig:
+  services:
+    default:
+      driver: kubernetes
+      mode: autonomous
+      health_path: /health
+      internal_port: 8000
+      kubernetes_namespace: default
+      kubernetes_deployment: my-app
+      kubernetes_label_selector: app=my-app
+      scaling:
+        min_replicas: 1
+        max_replicas: 6
+        scale_up_rps: 80
+        scale_up_cpu: 75
+      security:
+        ml_mode: learning
+        min_baseline_samples: 200
+        rule_governance: shadow
+      performance:
+        slow_endpoint_p95_ms: 250
+        scraper_rps_threshold: 25

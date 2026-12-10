@@ -1,0 +1,80 @@
+{{- if .Values.gateway.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "aegis-os.fullname" . }}-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: aegis-gateway
+    {{- include "aegis-os.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.gateway.hpa.enabled }}
+  replicas: {{ .Values.gateway.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app: aegis-gateway
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app: aegis-gateway
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- include "aegis-os.labels" . | nindent 8 }}
+    spec:
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: "{{ .Values.global.imageRegistry }}/{{ .Values.gateway.image.repository }}:{{ .Values.gateway.image.tag }}"
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          ports:
+            - containerPort: {{ .Values.gateway.proxyPort }}
+              name: http
+            - containerPort: {{ .Values.gateway.controlPort }}
+              name: control
+          envFrom:
+            - secretRef:
+                name: {{ include "aegis-os.secretName" . }}
+          env:
+            - name: AEGIS_ENV
+              value: {{ .Values.global.environment | quote }}
+            - name: GATEWAY_PORT
+              value: {{ .Values.gateway.proxyPort | quote }}
+            - name: GATEWAY_CONTROL_PORT
+              value: {{ .Values.gateway.controlPort | quote }}
+            - name: GATEWAY_CONTROL_HOST
+              value: "0.0.0.0"
+            - name: MAX_BODY_BYTES
+              value: {{ .Values.gateway.maxBodyBytes | quote }}
+            - name: TRUSTED_PROXIES
+              value: {{ .Values.gateway.trustedProxies | quote }}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: {{ .Values.gateway.controlPort }}
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: {{ .Values.gateway.controlPort }}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.gateway.resources | nindent 12 }}
+{{- end }}

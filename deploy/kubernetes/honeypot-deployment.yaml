@@ -3,8 +3,10 @@ kind: Deployment
 metadata:
   name: aegis-honeypot
   namespace: aegis-system
+  labels:
+    app: aegis-honeypot
 spec:
-  replicas: 1
+  replicas: 2
   selector:
     matchLabels:
       app: aegis-honeypot
@@ -16,11 +18,22 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: honeypot
-          image: ghcr.io/aegis-os/honeypot:2.0.0
+          image: ghcr.io/aegis-os/honeypot:3.0.0
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
           ports:
             - containerPort: 5000
+              name: http
           envFrom:
             - secretRef:
                 name: aegis-credentials
@@ -29,12 +42,21 @@ spec:
               value: "production"
             - name: AEGIS_ENGINE_URL
               value: "http://aegis-engine.aegis-system.svc.cluster.local:9000"
+          volumeMounts:
+            - name: honeypot-data
+              mountPath: /app/data
           readinessProbe:
             httpGet:
               path: /health
               port: 5000
             initialDelaySeconds: 5
             periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5000
+            initialDelaySeconds: 15
+            periodSeconds: 20
           resources:
             requests:
               cpu: "100m"
@@ -42,17 +64,24 @@ spec:
             limits:
               cpu: "500m"
               memory: "512Mi"
+      volumes:
+        - name: honeypot-data
+          emptyDir:
+            sizeLimit: 128Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: aegis-honeypot
   namespace: aegis-system
+  labels:
+    app: aegis-honeypot
 spec:
   selector:
     app: aegis-honeypot
   ports:
-    - port: 5000
+    - name: http
+      port: 5000
       targetPort: 5000
 ---
 apiVersion: apps/v1
@@ -60,6 +89,8 @@ kind: Deployment
 metadata:
   name: aegis-dashboard
   namespace: aegis-system
+  labels:
+    app: aegis-dashboard
 spec:
   replicas: 1
   selector:
@@ -70,11 +101,21 @@ spec:
       labels:
         app: aegis-dashboard
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: dashboard
-          image: ghcr.io/aegis-os/dashboard:2.0.0
+          image: ghcr.io/aegis-os/dashboard:3.0.0
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           ports:
             - containerPort: 3001
+              name: http
           resources:
             requests:
               cpu: "50m"
@@ -88,9 +129,12 @@ kind: Service
 metadata:
   name: aegis-dashboard
   namespace: aegis-system
+  labels:
+    app: aegis-dashboard
 spec:
   selector:
     app: aegis-dashboard
   ports:
-    - port: 3001
+    - name: http
+      port: 3001
       targetPort: 3001

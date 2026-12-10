@@ -3,6 +3,8 @@ kind: Deployment
 metadata:
   name: aegis-gateway
   namespace: aegis-system
+  labels:
+    app: aegis-gateway
 spec:
   replicas: 2
   selector:
@@ -16,9 +18,19 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: gateway
-          image: ghcr.io/aegis-os/gateway:2.0.0
+          image: ghcr.io/aegis-os/gateway:3.0.0
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
           ports:
             - containerPort: 8080
               name: http
@@ -40,6 +52,12 @@ spec:
               port: 8081
             initialDelaySeconds: 3
             periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8081
+            initialDelaySeconds: 10
+            periodSeconds: 20
           resources:
             requests:
               cpu: "100m"
@@ -53,6 +71,8 @@ kind: Service
 metadata:
   name: aegis-gateway
   namespace: aegis-system
+  labels:
+    app: aegis-gateway
 spec:
   selector:
     app: aegis-gateway

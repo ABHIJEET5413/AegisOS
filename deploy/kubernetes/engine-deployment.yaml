@@ -7,6 +7,8 @@ metadata:
     app: aegis-engine
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: aegis-engine
@@ -23,9 +25,20 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: engine
-          image: ghcr.io/aegis-os/engine:2.0.0
+          image: ghcr.io/aegis-os/engine:3.0.0
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
           ports:
             - containerPort: 9000
               name: http
@@ -37,28 +50,44 @@ spec:
               value: "production"
             - name: AEGIS_CONFIG_FILE
               value: "/etc/aegis/aegis.yaml"
+            - name: AEGIS_DATA_DIR
+              value: "/app/data"
+            - name: AEGIS_MODEL_DIR
+              value: "/app/models"
+            - name: PG_POOL_MIN
+              value: "2"
+            - name: PG_POOL_MAX
+              value: "16"
             - name: AEGIS_HONEYPOT_URL
               value: "http://aegis-honeypot.aegis-system.svc.cluster.local:5000"
             - name: GATEWAY_CONTROL_URL
               value: "http://aegis-gateway.aegis-system.svc.cluster.local:8081"
+            - name: TMPDIR
+              value: "/tmp"
           volumeMounts:
             - name: config
               mountPath: /etc/aegis
               readOnly: true
             - name: data
               mountPath: /app/data
+            - name: models
+              mountPath: /app/models
+            - name: tmp
+              mountPath: /tmp
           readinessProbe:
             httpGet:
               path: /health
               port: 9000
             initialDelaySeconds: 5
             periodSeconds: 10
+            timeoutSeconds: 3
           livenessProbe:
             httpGet:
               path: /health
               port: 9000
             initialDelaySeconds: 15
             periodSeconds: 20
+            timeoutSeconds: 3
           resources:
             requests:
               cpu: "250m"
@@ -71,13 +100,22 @@ spec:
           configMap:
             name: aegis-config
         - name: data
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: aegis-engine-data
+        - name: models
+          persistentVolumeClaim:
+            claimName: aegis-engine-models
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: aegis-engine
   namespace: aegis-system
+  labels:
+    app: aegis-engine
 spec:
   selector:
     app: aegis-engine

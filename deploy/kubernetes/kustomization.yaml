@@ -5,6 +5,10 @@ resources:
   - namespace.yaml
   - rbac.yaml
   - configmap.yaml
+  - pvc.yaml
   - engine-deployment.yaml
   - honeypot-deployment.yaml
   - gateway-deployment.yaml
+  - pdb.yaml
+  - networkpolicy.yaml
+  - hpa.yaml

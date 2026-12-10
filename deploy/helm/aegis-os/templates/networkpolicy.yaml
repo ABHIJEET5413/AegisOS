@@ -1,0 +1,79 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- if .Values.honeypot.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aegis-os.fullname" . }}-honeypot-isolation
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aegis-os.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: aegis-honeypot
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: aegis-engine
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              aegis.os/protected: "true"
+      ports:
+        - protocol: TCP
+          port: {{ .Values.honeypot.port }}
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: aegis-engine
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.engine.port }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+{{- end }}
+{{- if .Values.gateway.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "aegis-os.fullname" . }}-gateway-control-isolation
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aegis-os.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: aegis-gateway
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.gateway.proxyPort }}
+    - from:
+        - podSelector:
+            matchLabels:
+              app: aegis-engine
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.gateway.controlPort }}
+{{- end }}
+{{- end }}

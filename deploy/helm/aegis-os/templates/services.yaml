@@ -1,0 +1,76 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aegis-os.fullname" . }}-engine
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: aegis-engine
+    {{- include "aegis-os.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: aegis-engine
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: http
+      port: {{ .Values.engine.port }}
+      targetPort: {{ .Values.engine.port }}
+{{- if .Values.gateway.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aegis-os.fullname" . }}-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: aegis-gateway
+    {{- include "aegis-os.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: aegis-gateway
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: http
+      port: {{ .Values.gateway.proxyPort }}
+      targetPort: {{ .Values.gateway.proxyPort }}
+    - name: control
+      port: {{ .Values.gateway.controlPort }}
+      targetPort: {{ .Values.gateway.controlPort }}
+{{- end }}
+{{- if .Values.honeypot.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aegis-os.fullname" . }}-honeypot
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: aegis-honeypot
+    {{- include "aegis-os.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: aegis-honeypot
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: http
+      port: {{ .Values.honeypot.port }}
+      targetPort: {{ .Values.honeypot.port }}
+{{- end }}
+{{- if .Values.dashboard.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aegis-os.fullname" . }}-dashboard
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: aegis-dashboard
+    {{- include "aegis-os.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: aegis-dashboard
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: http
+      port: {{ .Values.dashboard.port }}
+      targetPort: {{ .Values.dashboard.port }}
+{{- end }}

@@ -1,0 +1,32 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: aegis-gateway-pdb
+  namespace: aegis-system
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: aegis-gateway
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: aegis-honeypot-pdb
+  namespace: aegis-system
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: aegis-honeypot
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: aegis-engine-pdb
+  namespace: aegis-system
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: aegis-engine

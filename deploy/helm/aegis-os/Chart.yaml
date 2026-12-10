@@ -1,0 +1,19 @@
+apiVersion: v2
+name: aegis-os
+description: Autonomous Cyber-Immune & Self-Healing MAPE-K Platform for web applications, APIs, and microservices
+type: application
+version: 3.0.0
+appVersion: "3.0.0"
+home: https://github.com/ABHIJEET5413/AegisOS
+sources:
+  - https://github.com/ABHIJEET5413/AegisOS
+keywords:
+  - security
+  - waf
+  - honeypot
+  - self-healing
+  - autoscaling
+  - mape-k
+  - kubernetes
+maintainers:
+  - name: AegisOS Contributors

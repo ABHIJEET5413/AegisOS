@@ -1,0 +1,14 @@
+AegisOS v{{ .Chart.AppVersion }} has been deployed to namespace "{{ .Release.Namespace }}"!
+
+1. Engine API & Prometheus metrics:
+   http://{{ include "aegis-os.fullname" . }}-engine.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.engine.port }}
+   Metrics: /metrics   Health: /health
+
+2. Label protected application pods with `aegis.os/protected: "true"` so NetworkPolicies
+   allow silent attacker rerouting to the isolated Shadow Honeypot.
+
+3. War Room Dashboard (port-forward for local inspection):
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "aegis-os.fullname" . }}-dashboard 3001:{{ .Values.dashboard.port }}
+
+4. Stateless HA Mode:
+   Configure `storage.databaseUrl` (PostgreSQL), `redis.url`, and `engine.hpa.enabled=true`.

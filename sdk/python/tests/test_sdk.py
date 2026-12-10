@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -9,9 +11,11 @@ from fastapi.testclient import TestClient
 
 from aegis_sdk import (
     AegisMiddleware,
+    AegisWSGIMiddleware,
     RateLimiter,
     ResponseCache,
     RuleCache,
+    canonicalize_light,
     fingerprint_sql,
     resolve_client_ip,
 )
@@ -194,3 +198,114 @@ def test_db_sql_fingerprinting_and_honeypot_proxy():
         assert "x-aegis-honeypot" not in {k.lower() for k in r_trap.headers.keys()}
     finally:
         hp.shutdown()
+
+
+def test_python_wsgi_middleware_padded_attack_streaming_upload_and_safe_cache():
+    # Multi-pass canonicalization parity check
+    canon, collapsed = canonicalize_light("%2527%2520OR%25201%253D1-- UN/**/ION")
+    assert "' OR 1=1--" in canon
+    assert "UNION" in collapsed
+
+    # Mock Engine enforcing /api/v1/inspect
+    class MockEngineHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length).decode("utf-8", errors="ignore")
+            data = json.loads(raw)
+            blob = f"{data.get('query_string', '')} {data.get('body_preview', '')}".lower()
+            if "union select" in blob or "<script" in blob:
+                resp = {"decision": "BLOCKED", "reason": "WSGI padded attack caught", "rule_id": "wsgi-sqli", "threat_score": 0.99}
+            else:
+                resp = {"decision": "ALLOW", "threat_score": 0.0}
+            out = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, fmt, *args):
+            pass
+
+    eng = HTTPServer(("127.0.0.1", 0), MockEngineHandler)
+    eng_port = eng.server_address[1]
+    t = threading.Thread(target=eng.serve_forever, daemon=True)
+    t.start()
+
+    try:
+        # Pure PEP 3333 WSGI app (same interface as Flask.wsgi_app & Django WSGIHandler)
+        def sample_wsgi_app(environ, start_response):
+            path = environ.get("PATH_INFO", "/")
+            if path == "/api/v1/upload":
+                body = environ["wsgi.input"].read()
+                payload = json.dumps({"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}).encode("utf-8")
+                start_response("200 OK", [("Content-Type", "application/json"), ("Content-Length", str(len(payload)))])
+                return [payload]
+            if path == "/api/v1/me":
+                owner = environ.get("HTTP_AUTHORIZATION", "anon")
+                payload = json.dumps({"owner": owner}).encode("utf-8")
+                start_response("200 OK", [("Content-Type", "application/json"), ("Cache-Control", "private")])
+                return [payload]
+            payload = json.dumps({"ok": True}).encode("utf-8")
+            start_response("200 OK", [("Content-Type", "application/json")])
+            return [payload]
+
+        wrapped = AegisWSGIMiddleware(
+            sample_wsgi_app,
+            engine_url=f"http://127.0.0.1:{eng_port}",
+            api_key="wsgi-test-key",
+            service_name="flask-billing",
+            mode="autonomous",
+            max_inspect_bytes=65536,
+            disable_background_sync=True,
+        )
+
+        def call_wsgi(method: str, path: str, body: bytes = b"", headers: dict | None = None):
+            env = {
+                "REQUEST_METHOD": method,
+                "PATH_INFO": path,
+                "QUERY_STRING": "",
+                "REMOTE_ADDR": "198.51.100.77",
+                "CONTENT_TYPE": "application/json",
+                "CONTENT_LENGTH": str(len(body)),
+                "wsgi.input": io.BytesIO(body),
+            }
+            for k, v in (headers or {}).items():
+                env["HTTP_" + k.upper().replace("-", "_")] = v
+            status_holder = []
+            headers_holder = []
+
+            def start_resp(status, resp_headers, exc_info=None):
+                status_holder.append(int(status.split(" ", 1)[0]))
+                headers_holder.extend(resp_headers)
+
+            chunks = list(wrapped(env, start_resp))
+            return status_holder[0], dict(headers_holder), b"".join(chunks)
+
+        # 1. 100 KB padded JSON attack with XSS at byte 40,000 MUST be blocked
+        padded_attack = json.dumps({"pad": "A" * 40000, "x": "<script>alert(1)</script>", "tail": "B" * 65000}).encode("utf-8")
+        st_atk, _, _ = call_wsgi("POST", "/api/v1/comments", padded_attack)
+        assert st_atk == 403
+
+        # 2. 1.5 MB benign JSON upload MUST pass SHA-256 bit-for-bit intact through _ChainedWSGIStream!
+        big_benign = json.dumps({"blob": "W" * 1_500_000, "marker": "WSGI_1_5MB_OK"}).encode("utf-8")
+        st_ok, _, body_ok = call_wsgi("POST", "/api/v1/upload", big_benign)
+        assert st_ok == 200
+        parsed = json.loads(body_ok.decode("utf-8"))
+        assert parsed["bytes"] == len(big_benign)
+        assert parsed["sha256"] == hashlib.sha256(big_benign).hexdigest()
+
+        # 3. Emergency cache must NEVER leak authenticated user A response to user B
+        wrapped.response_cache.set_emergency_mode(True, 30.0)
+        _, _, b_alice = call_wsgi("GET", "/api/v1/me", headers={"Authorization": "Bearer alice"})
+        _, _, b_bob = call_wsgi("GET", "/api/v1/me", headers={"Authorization": "Bearer bob"})
+        assert json.loads(b_alice)["owner"] == "Bearer alice"
+        assert json.loads(b_bob)["owner"] == "Bearer bob"
+
+        # 4. Prometheus /_aegis/metrics endpoint works cleanly
+        st_m, _, m_body = call_wsgi("GET", "/_aegis/metrics")
+        assert st_m == 200
+        assert b"aegis_sdk_requests_total" in m_body
+        wrapped.close()
+    finally:
+        eng.shutdown()

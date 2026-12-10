@@ -56,7 +56,13 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
 
     auth = AuthManager(cfg)
     metrics = EngineMetrics()
-    knowledge = KnowledgeStore(cfg.data_dir / "aegis_knowledge.db", database_url=cfg.database_url)
+    knowledge = KnowledgeStore(
+    cfg.data_dir / "aegis_knowledge.db",
+    database_url=cfg.database_url,
+    pg_pool_min=cfg.pg_pool_min,
+    pg_pool_max=cfg.pg_pool_max,
+    pg_pool_timeout=cfg.pg_pool_timeout,
+)
     monitor = TelemetryMonitor(
         max_tracked_clients=cfg.max_tracked_clients,
         client_idle_ttl_sec=cfg.client_idle_ttl_sec,
@@ -198,9 +204,10 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         return {
             "status": "healthy",
             "service": "aegis-engine",
-            "version": "2.0.0",
+            "version": "3.0.0",
             "environment": cfg.environment,
             "storage_backend": knowledge.backend,
+            "storage_pool": knowledge.pool_stats(),
             "redis_connected": redis_bus.connected,
             "drivers": orchestrator.driver_capabilities(),
             "connected_sdks": sdk_hub.count,
@@ -262,6 +269,8 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         updated_cfg = ServiceConfig.from_dict(service_name, existing)
         cfg.services[service_name] = updated_cfg
         await asyncio.to_thread(knowledge.upsert_service_config, service_name, updated_cfg.to_dict())
+        if "host_match" in patch or "path_prefix" in patch:
+            await orchestrator.sync_gateway_upstreams(service_name)
         await planner._emit_action(
             service_name=service_name,
             pillar="performance",

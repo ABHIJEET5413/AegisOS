@@ -12,6 +12,7 @@ psutil>=5.9.0
 pyyaml>=6.0.1
 redis>=5.0.8
 psycopg[binary]>=3.2.0
+psycopg-pool>=3.2.0
 prometheus-client>=0.21.0
 opentelemetry-api>=1.27.0
 opentelemetry-sdk>=1.27.0

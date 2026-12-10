@@ -108,6 +108,7 @@ class MultiServiceOrchestrator:
 
     async def sync_gateway_upstreams(self, service_name: str) -> None:
         pool = self._replicas.get(service_name, {})
+        svc_cfg = self.config.get_or_create_service(service_name)
         healthy_urls = [
             {"id": r.replica_id, "url": r.url, "service": service_name, "healthy": True}
             for r in pool.values()
@@ -118,10 +119,18 @@ class MultiServiceOrchestrator:
         headers = {"Content-Type": "application/json"}
         if self.config.gateway_control_token:
             headers["X-Aegis-Gateway-Token"] = self.config.gateway_control_token
+        payload: Dict[str, Any] = {
+            "service": service_name,
+            "upstreams": healthy_urls,
+        }
+        if svc_cfg.host_match:
+            payload["host_match"] = list(svc_cfg.host_match)
+        if svc_cfg.path_prefix:
+            payload["path_prefix"] = svc_cfg.path_prefix
         try:
             await self._http.post(
                 f"{self.config.gateway_control_url}/upstreams",
-                json={"service": service_name, "upstreams": healthy_urls},
+                json=payload,
                 headers=headers,
             )
         except Exception:

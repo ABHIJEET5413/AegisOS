@@ -147,6 +147,8 @@ class ServicePolicyUpdateIn(BaseModel):
     webhook_url: Optional[str] = None
     webhook_secret: Optional[str] = None
     openapi_spec_url: Optional[str] = None
+    host_match: Optional[List[str]] = None
+    path_prefix: Optional[str] = None
     scaling: Optional[Dict[str, Any]] = None
     security: Optional[Dict[str, Any]] = None
     performance: Optional[Dict[str, Any]] = None

@@ -64,6 +64,8 @@ class ServiceConfig:
     webhook_url: str = ""
     webhook_secret: str = ""
     openapi_spec_url: str = ""
+    host_match: List[str] = field(default_factory=list)
+    path_prefix: str = ""
     memory_leak_threshold_mb: float = 1024.0
     health_fail_threshold: int = 3
     scaling: ServiceScalingConfig = field(default_factory=ServiceScalingConfig)
@@ -84,6 +86,8 @@ class ServiceConfig:
             "kubernetes_label_selector": self.kubernetes_label_selector,
             "webhook_url": self.webhook_url,
             "openapi_spec_url": self.openapi_spec_url,
+            "host_match": list(self.host_match),
+            "path_prefix": self.path_prefix,
             "memory_leak_threshold_mb": self.memory_leak_threshold_mb,
             "health_fail_threshold": self.health_fail_threshold,
             "scaling": {
@@ -140,6 +144,8 @@ class ServiceConfig:
             webhook_url=str(raw.get("webhook_url", "")),
             webhook_secret=str(raw.get("webhook_secret", "")),
             openapi_spec_url=str(hp.get("openapi_spec_url", raw.get("openapi_spec_url", ""))),
+            host_match=[str(h).strip().lower() for h in (raw.get("host_match") or []) if str(h).strip()],
+            path_prefix=str(raw.get("path_prefix", "")).strip(),
             memory_leak_threshold_mb=float(raw.get("memory_leak_threshold_mb", 1024.0)),
             health_fail_threshold=int(raw.get("health_fail_threshold", 3)),
             scaling=ServiceScalingConfig(
@@ -209,7 +215,10 @@ class EngineConfig:
     gateway_control_url: str = "http://127.0.0.1:8081"
 
     # Storage & Retention
-    database_url: str = ""  # Empty -> SQLite WAL; postgresql://... -> Postgres
+    database_url: str = ""  # Empty -> SQLite WAL; postgresql://... -> Postgres (pooled)
+    pg_pool_min: int = 2
+    pg_pool_max: int = 16
+    pg_pool_timeout: float = 10.0
     retention_days: int = 30
     max_traffic_rows: int = 500_000
     prune_interval_seconds: int = 300
@@ -316,6 +325,9 @@ def load_config(config_file: Optional[str] = None) -> EngineConfig:
         honeypot_url=os.getenv("AEGIS_HONEYPOT_URL", "http://honeypot:5000").rstrip("/"),
         gateway_control_url=os.getenv("GATEWAY_CONTROL_URL", "http://127.0.0.1:8081").rstrip("/"),
         database_url=os.getenv("DATABASE_URL", str(st_cfg.get("database_url", ""))),
+        pg_pool_min=int(os.getenv("PG_POOL_MIN", str(st_cfg.get("pg_pool_min", 2)))),
+        pg_pool_max=int(os.getenv("PG_POOL_MAX", str(st_cfg.get("pg_pool_max", 16)))),
+        pg_pool_timeout=float(os.getenv("PG_POOL_TIMEOUT", str(st_cfg.get("pg_pool_timeout", 10.0)))),
         retention_days=int(os.getenv("RETENTION_DAYS", str(st_cfg.get("retention_days", 30)))),
         max_traffic_rows=int(os.getenv("MAX_TRAFFIC_ROWS", str(st_cfg.get("max_traffic_rows", 500_000)))),
         prune_interval_seconds=int(os.getenv("PRUNE_INTERVAL_SECONDS", str(st_cfg.get("prune_interval_seconds", 300)))),

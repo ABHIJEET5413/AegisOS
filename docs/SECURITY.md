@@ -31,11 +31,13 @@ To eliminate cross-user private data leakage and cache poisoning:
 
 ---
 
-## 4. ReDoS Prevention & Adaptive Immunity Governance
+## 4. ReDoS Prevention, Open Threat-Intel Feeds & Adaptive Immunity Governance
 
 - Every manual and auto-extracted security rule passes a static + empirical ReDoS verifier (`engine/analyzer/redos.py`) rejecting nested quantifiers, backreferences, lookbehinds, and excessive wildcards, paired with O(n) literal substring pre-screening.
 - Auto-extracted rules must pass 0% false positive validation against BOTH built-in benign edge cases (apostrophes, GraphQL, nested JSON, JWTs) AND the service's live rolling `NORMAL` traffic corpus.
 - Production deployments default to `rule_governance: shadow` or `approval_required` so auto-rules are observed or human-approved before active blocking.
+- **Open Threat-Intelligence Feeds (`AEGIS_THREAT_FEEDS`)**: Zero-paid-API IPv4/IPv6 CIDR & single-IP feed loader supporting FireHOL, Spamhaus DROP/EDROP, CrowdSec, or local `.netset`/`.txt` feeds with lock-free atomic snapshot refresh, fail-open error isolation, and Prometheus `aegis_threat_feed_blocks_total` counters.
+- **Configurable Inspection Window & Enforcement Mode**: All SDKs (Node, Python ASGI/WSGI, Go) support configurable `maxInspectBytes` (`AEGIS_MAX_INSPECT_BYTES`) up to **128 KB (`131072`)** while streaming multi-MB payloads intact. Per-service `security.default_action` (`AEGIS_DEFAULT_RULE_ACTION`) supports both `honeypot` (Active Deception) and `block` (strict per-request `403 Forbidden`).
 
 ---
 

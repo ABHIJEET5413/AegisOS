@@ -1,4 +1,4 @@
-# AegisOS v3.0 SDK Integration Guide
+# AegisOS v3.1 SDK Integration Guide
 
 Attach AegisOS autonomous defense, anti-evasion canonicalization, silent Shadow Honeypot deception, safe HTTP caching, distributed rate limiting, and database health telemetry to any **Node.js**, **Python (FastAPI/Starlette/Flask/Django)**, or **Go (`net/http`)** backend in three lines of code.
 
@@ -39,8 +39,9 @@ const aegis = aegisAutopilot({
   // Anti-IP-spoofing: ONLY trust X-Forwarded-For from your ingress / load balancer CIDRs
   trustProxy: true,
   trustedProxies: ['127.0.0.1/32', '10.0.0.0/8', '172.16.0.0/12'],
-  // Streaming bounded peek window (64 KB): inspects padded >64 KB attacks while streaming >1.5 MB uploads intact
-  maxInspectBytes: 65536,
+  // Streaming bounded peek window (default 64 KB, configurable up to 128 KB / 131072):
+  // inspects padded attacks while streaming >1.5 MB uploads byte-for-byte intact
+  maxInspectBytes: 131072,
   // Safe response cache memory bounds
   maxCacheEntryBytes: 256 * 1024,
   maxCacheMemoryBytes: 32 * 1024 * 1024,
@@ -96,6 +97,7 @@ app.wsgi_app = AegisWSGIMiddleware(
 
 For Django (`wsgi.py`):
 ```python
+import os
 from django.core.wsgi import get_wsgi_application
 from aegis_sdk import AegisWSGIMiddleware
 
@@ -124,7 +126,7 @@ app.add_middleware(
     mode="autonomous",
     trust_proxy=True,
     trusted_proxies=["127.0.0.1/32", "10.0.0.0/8"],
-    max_inspect_bytes=65536,
+    max_inspect_bytes=131072,  # Configurable up to 128 KB (or set AEGIS_MAX_INSPECT_BYTES)
     redis_url=os.getenv("REDIS_URL", ""),
 )
 
@@ -155,17 +157,19 @@ func main() {
 	})
 
 	mw, err := aegis.New(aegis.Config{
-		EngineURL:      os.Getenv("AEGIS_ENGINE_URL"),
-		APIKey:         os.Getenv("AEGIS_SDK_API_KEY"),
-		ServiceName:    "payments-go",
-		TrustProxy:     true,
-		TrustedProxies: []string{"127.0.0.1/32", "10.0.0.0/8"},
+		EngineURL:       os.Getenv("AEGIS_ENGINE_URL"), // Supports http://, https:// (TLS wss:// control plane)
+		APIKey:          os.Getenv("AEGIS_SDK_API_KEY"),
+		ServiceName:     "payments-go",
+		TrustProxy:      true,
+		TrustedProxies:  []string{"127.0.0.1/32", "10.0.0.0/8"},
+		MaxInspectBytes: 131072, // Configurable up to 128 KB (Cloudflare parity)
 	})
 	if err != nil {
 		panic(err)
 	}
 	defer mw.Close()
 
+	// ResponseWriter preserves http.Flusher (SSE) and http.Hijacker (WebSocket upgrades)
 	_ = http.ListenAndServe(":8080", mw.Handler(mux))
 }
 ```

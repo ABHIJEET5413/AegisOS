@@ -1,4 +1,4 @@
-# AegisOS v3.0 Production Deployment Guide
+# AegisOS v3.1 Production Deployment Guide
 
 ## 1. Quick Credential & Config Bootstrap (`aegis` CLI)
 
@@ -56,7 +56,7 @@ services:
 
 ### Standalone Single-Container Engine + War Room
 ```bash
-docker build -f Dockerfile.standalone -t aegis-os/autonomous-engine:3.0.0 .
+docker build -f Dockerfile.standalone -t aegis-os/autonomous-engine:3.1.0 .
 docker run -d \
   -p 9000:9000 -p 3001:3001 \
   -e AEGIS_ENV=production \
@@ -64,7 +64,7 @@ docker run -d \
   -e AEGIS_ADMIN_API_KEY="$AEGIS_ADMIN_API_KEY" \
   -e AEGIS_HONEYPOT_API_KEY="$AEGIS_HONEYPOT_API_KEY" \
   -e CORS_ORIGINS="http://localhost:3001" \
-  aegis-os/autonomous-engine:3.0.0
+  aegis-os/autonomous-engine:3.1.0
 ```
 
 ---
@@ -112,8 +112,10 @@ Label protected workload Pods with `aegis.os/protected: "true"` so the default `
 
 ---
 
-## 4. Observability & Alerting
+## 4. Threat-Intelligence Feeds, Observability & Alerting
 
-- **Prometheus Scraping**: Engine exposes `/metrics` on `:9000` (with optional Helm `ServiceMonitor`); SDKs expose `/_aegis/metrics`.
+- **Open Threat-Intelligence CIDR/IP Feeds**: Set `AEGIS_THREAT_FEEDS` to a comma-separated list of local file paths or HTTP(S) plain-text feeds (e.g., FireHOL Level 1, Spamhaus DROP/EDROP, CrowdSec lists) and `AEGIS_THREAT_FEED_REFRESH_SEC=3600`. Feeds refresh atomically in the background and fail open on network errors.
+- **Per-Service Enforcement Mode**: Set `AEGIS_DEFAULT_RULE_ACTION=honeypot` (default active deception) or `AEGIS_DEFAULT_RULE_ACTION=block` (strict per-request `403 Forbidden`, also used for external WAF benchmarking via `python benchmarks/run_gotestwaf.py`).
+- **Prometheus Scraping**: Engine exposes `/metrics` on `:9000` (including `aegis_threat_feed_blocks_total` and optional Helm `ServiceMonitor`); SDKs expose `/_aegis/metrics`.
 - **OpenTelemetry**: Set `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318/v1/traces`.
 - **Alert Routing**: Set any combination of `SLACK_WEBHOOK_URL`, `DISCORD_WEBHOOK_URL`, `PAGERDUTY_ROUTING_KEY`, or `ALERT_WEBHOOK_URL` + `ALERT_WEBHOOK_SECRET` (HMAC-SHA256 signed via `X-Aegis-Signature-256`).

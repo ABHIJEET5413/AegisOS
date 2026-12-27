@@ -4,6 +4,7 @@ import math
 import re
 import time
 from collections import defaultdict, deque
+from functools import lru_cache
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 UUID_SEGMENT_RE = re.compile(
@@ -13,6 +14,7 @@ HEX_HASH_SEGMENT_RE = re.compile(r"^[0-9a-f]{16,}$", re.IGNORECASE)
 INT_SEGMENT_RE = re.compile(r"^\d+$")
 
 
+@lru_cache(maxsize=4096)
 def normalize_route(path: str) -> str:
     """
     Normalizes dynamic path segments (numeric IDs, UUIDs, long hex hashes) so
@@ -257,7 +259,9 @@ class TelemetryMonitor:
         if not q:
             return 0.0
         cutoff = time.time() - 60.0
-        return float(sum(1 for ts in q if ts >= cutoff))
+        while q and q[0] < cutoff:
+            q.popleft()
+        return float(len(q))
 
     def get_client_error_ratio(self, service_name: str, client_ip: str, window_sec: float = 60.0) -> float:
         b = self._services.get(service_name)
@@ -267,11 +271,23 @@ class TelemetryMonitor:
         if not total_q:
             return 0.0
         cutoff = time.time() - window_sec
-        total = sum(1 for ts in total_q if ts >= cutoff)
+        if window_sec == 60.0:
+            while total_q and total_q[0] < cutoff:
+                total_q.popleft()
+            total = len(total_q)
+        else:
+            total = sum(1 for ts in total_q if ts >= cutoff)
         if total == 0:
             return 0.0
         err_q = b.client_errors.get(client_ip)
-        errs = sum(1 for ts in (err_q or []) if ts >= cutoff)
+        if not err_q:
+            return 0.0
+        if window_sec == 60.0:
+            while err_q and err_q[0] < cutoff:
+                err_q.popleft()
+            errs = len(err_q)
+        else:
+            errs = sum(1 for ts in err_q if ts >= cutoff)
         return round(min(1.0, errs / total), 3)
 
     def get_client_auth_failures(self, service_name: str, client_ip: str, window_sec: float = 60.0) -> int:

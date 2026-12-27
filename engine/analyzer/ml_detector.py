@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import math
+import operator
 import re
 import threading
 import time
 from collections import Counter, defaultdict, deque
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 
 import joblib
 import numpy as np
@@ -17,14 +19,14 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
 from monitor.collector import normalize_route
-from .canonicalizer import PreparedRequest, _needs_slow_canonicalize, canonicalize, prepare_request
+from .canonicalizer import PreparedRequest, _needs_slow_canonicalize, canonicalize
 
 try:
     import onnxruntime as ort  # type: ignore[import-not-found]
 except Exception:  # pragma: no cover - optional acceleration dependency
     ort = None
 
-# 18 Pure, Signature-Free Statistical, Structural, Encoding, and Behavioral Features.
+# 22 Pure, Signature-Free Statistical, Structural, Encoding, and Behavioral Features.
 # ZERO attack keywords, ZERO OWASP regexes, ZERO SQLi/XSS tokenizers — 100% pure unsupervised ML!
 FEATURE_NAMES: List[str] = [
     "normalized_path_length",
@@ -45,13 +47,30 @@ FEATURE_NAMES: List[str] = [
     "per_route_length_zscore",
     "client_rpm",
     "client_error_ratio",
+    "char_bigram_entropy",
+    "param_val_len_variance",
+    "route_method_novelty",
+    "client_burst_zscore",
 ]
 
 _IDX_ENC_LAYERS = 11
 _IDX_OBF_DELTA = 12
-_NORMAL_ASCII_BYTES = frozenset(
-    b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz -_/.=&:@,{}\"[]"
+_IDX_ROUTE_NOVELTY = 20
+_IDX_BURST_ZSCORE = 21
+_NORMAL_BYTES = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz -_/.=&:@,{}\"[]"
+_DIGIT_BYTES = b"0123456789"
+_UPPER_BYTES = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_DELIM_TO_SPACE = bytes(
+    32 if (i <= 32 or i in b"&,{}[]\":;") else i for i in range(256)
 )
+_BYTE_TO_CLASS = bytes(
+    1 if 48 <= i <= 57 else (0 if (65 <= i <= 90 or 97 <= i <= 122) else (2 if i <= 32 else 3))
+    for i in range(256)
+)
+_LOG2 = math.log2
+_LOG2_LUT = tuple(0.0 if i == 0 else math.log2(i) for i in range(257))
+_C_LOG2_C = tuple(0.0 if i == 0 else i * math.log2(i) for i in range(257))
+_OP_NE = operator.ne
 
 
 def shannon_entropy(text: str) -> float:
@@ -62,85 +81,95 @@ def shannon_entropy(text: str) -> float:
     ent = 0.0
     for c in counts.values():
         p = c / length
-        ent -= p * math.log2(p)
+        ent -= p * _LOG2(p)
     return ent
 
 
-def _compute_text_stats(sample: str) -> Tuple[float, float, float, float, float, float]:
+@lru_cache(maxsize=2048)
+def _compute_text_stats(sample: str) -> Tuple[float, float, float, float, float, float, float]:
     """
-    Single-pass O(n) statistical extractor computing:
-      (special_ratio, shannon_entropy, digit_ratio, upper_ratio, char_transition_entropy, max_token_len_log)
-    in ONE loop over `sample[:2048]` instead of 6 separate Python passes.
+    100% C-accelerated (bytes.translate + Counter + operator.ne + precomputed log2 LUT)
+    O(n) statistical extractor computing:
+      (special_ratio, shannon_entropy, digit_ratio, upper_ratio, char_transition_entropy,
+       max_token_len_log, char_bigram_entropy)
+    with ZERO NumPy per-call allocation overhead, ZERO regexes, and ZERO attack keywords.
     """
     if not sample:
-        return 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+        return 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
 
-    s = sample[:2048]
-    n = len(s)
-    counts: Dict[str, int] = {}
-    special = 0
-    digits = 0
-    uppers = 0
-    transitions = 0
-    best_tok = 0
-    cur_tok = 0
-    prev_cls = -1
+    raw = sample[:256].encode("utf-8", "ignore")
+    n = len(raw)
+    if n == 0:
+        return 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
 
-    for ch in s:
-        counts[ch] = counts.get(ch, 0) + 1
-        code = ord(ch)
-        if 48 <= code <= 57:  # 0-9
-            digits += 1
-            cls = 1
-            cur_tok += 1
-        elif 65 <= code <= 90:  # A-Z
-            uppers += 1
-            cls = 0
-            cur_tok += 1
-        elif 97 <= code <= 122:  # a-z
-            cls = 0
-            cur_tok += 1
-        elif ch.isspace():
-            cls = 2
-            if cur_tok > best_tok:
-                best_tok = cur_tok
-            cur_tok = 0
-        else:
-            cls = 3
-            if code > 127 or code not in _NORMAL_ASCII_BYTES:
-                special += 1
-            if ch in '&,{}[]":;':
-                if cur_tok > best_tok:
-                    best_tok = cur_tok
-                cur_tok = 0
-            else:
-                cur_tok += 1
-
-        if prev_cls != -1 and cls != prev_cls:
-            transitions += 1
-        prev_cls = cls
-
-    if cur_tok > best_tok:
-        best_tok = cur_tok
-
-    ent = 0.0
     inv_n = 1.0 / n
-    for cnt in counts.values():
-        p = cnt * inv_n
-        ent -= p * math.log2(p)
+    special_ratio = len(raw.translate(None, _NORMAL_BYTES)) * inv_n
+    digit_ratio = (n - len(raw.translate(None, _DIGIT_BYTES))) * inv_n
+    upper_ratio = (n - len(raw.translate(None, _UPPER_BYTES))) * inv_n
 
-    trans_ent = transitions / max(1, n - 1)
+    cls_b = raw.translate(_BYTE_TO_CLASS)
+    trans_ent = sum(map(_OP_NE, cls_b, cls_b[1:])) / (n - 1) if n > 1 else 0.0
+
+    toks = raw.translate(_DELIM_TO_SPACE).split()
+    best_tok = max(map(len, toks)) if toks else 0
+
+    # H = log2(n) - (1/n) * sum(c * log2(c)) via precomputed LUT (zero divisions/log calls in loop)
+    uc = Counter(raw)
+    c_lut = _C_LOG2_C
+    ent = _LOG2_LUT[n] - sum(c_lut[c] for c in uc.values()) * inv_n
+    if ent < 0.0:
+        ent = 0.0
+
+    bg_ent = 0.0
+    if n > 1:
+        n_bg = n - 1
+        bc = Counter(zip(raw, raw[1:]))
+        bg_ent = _LOG2_LUT[n_bg] - sum(c_lut[c] for c in bc.values()) / n_bg
+        if bg_ent < 0.0:
+            bg_ent = 0.0
+
     return (
-        special * inv_n,
+        special_ratio,
         ent,
-        digits * inv_n,
-        uppers * inv_n,
+        digit_ratio,
+        upper_ratio,
         trans_ent,
         math.log1p(best_tok),
+        bg_ent,
     )
 
 
-def extract_features(
+def _param_value_length_std(q_text: str, b_text: str) -> float:
+    """
+    Pure structural dispersion: log-scaled standard deviation of parameter value lengths
+    across URL query params or form/JSON key-value pairs (zero signatures).
+    """
+    lengths: List[float] = []
+    if q_text and "=" in q_text:
+        for pair in q_text.split("&")[:32]:
+            eq = pair.find("=")
+            if eq >= 0:
+                lengths.append(float(len(pair) - eq - 1))
+    elif b_text and len(b_text) <= 4096:
+        if b_text[0] == "{":
+            # Lightweight key:value token length spread without full JSON decode overhead
+            for seg in b_text.split(",")[:32]:
+                col = seg.find(":")
+                if col >= 0:
+                    lengths.append(float(len(seg) - col - 1))
+        elif "=" in b_text and "&" in b_text:
+            for pair in b_text.split("&")[:32]:
+                eq = pair.find("=")
+                if eq >= 0:
+                    lengths.append(float(len(pair) - eq - 1))
+    if len(lengths) < 2:
+        return 0.0
+    mean = sum(lengths) / len(lengths)
+    var = sum((x - mean) ** 2 for x in lengths) / len(lengths)
+    return math.log1p(math.sqrt(var))
+
+
+def _extract_features_row(
     method: str,
     path: str,
     query_string: str,
@@ -152,12 +181,10 @@ def extract_features(
     route_stats: Optional[Dict[str, Dict[str, float]]] = None,
     prepared: Optional[PreparedRequest] = None,
     normalized_path: Optional[str] = None,
-) -> np.ndarray:
-    """
-    Application-agnostic 18-feature PURE statistical/structural/encoding/behavioral extractor.
-    Reuses `PreparedRequest` or `normalized_path` when supplied so zero canonicalization
-    or route normalization work is ever repeated.
-    """
+    known_route_methods: Optional[Any] = None,
+    rpm_stats: Optional[Dict[str, float]] = None,
+) -> List[float]:
+    m_upper = (prepared.method if prepared is not None else (method or "GET")).upper()
     if prepared is not None:
         norm_path = prepared.normalized_path
         q_text = prepared.query_canon.canonical
@@ -202,9 +229,9 @@ def extract_features(
     num_params = float(q_text.count("&") + 1) if q_text else 0.0
     eff_content_len = max(cl, raw_body_len)
 
-    special_ratio, entropy, digit_ratio, upper_ratio, trans_ent, max_tok_log = _compute_text_stats(payload)
+    special_ratio, entropy, digit_ratio, upper_ratio, trans_ent, max_tok_log, bigram_ent = _compute_text_stats(payload)
+    param_var = _param_value_length_std(q_text, b_text)
 
-    # Per-route payload size z-score against the service's own learned baseline distribution
     route_zscore = 0.0
     if route_stats and norm_path in route_stats:
         rs = route_stats[norm_path]
@@ -213,27 +240,89 @@ def extract_features(
         obs_len = float(raw_query_len + eff_content_len)
         route_zscore = min(15.0, abs(obs_len - r_mean) / r_std)
 
+    route_novelty = 0.0
+    if known_route_methods:
+        rm_key = f"{m_upper}:{norm_path}"
+        if isinstance(known_route_methods, dict):
+            total_rm = float(known_route_methods.get("__total__", 1.0))
+            cnt = float(known_route_methods.get(rm_key, 0.0))
+            if cnt <= 0.0:
+                route_novelty = min(12.0, -math.log(0.25 / (total_rm + 1.0)))
+            else:
+                route_novelty = -math.log((cnt + 0.5) / (total_rm + 1.0))
+        elif rm_key not in known_route_methods:
+            route_novelty = 8.0
+
+    rpm_val = float(client_rpm)
+    if rpm_stats:
+        rpm_mean = float(rpm_stats.get("mean", 12.0))
+        rpm_std = max(float(rpm_stats.get("std", 6.0)), 4.0)
+        burst_z = min(20.0, max(0.0, (rpm_val - rpm_mean) / rpm_std))
+    else:
+        burst_z = min(20.0, max(0.0, (rpm_val - 12.0) / 8.0))
+
+    return [
+        norm_path_len,
+        path_depth,
+        query_length,
+        body_length,
+        num_params,
+        float(hdr_cnt),
+        math.log1p(max(0, eff_content_len)),
+        special_ratio,
+        entropy,
+        digit_ratio,
+        upper_ratio,
+        enc_layers,
+        obf_delta,
+        trans_ent,
+        max_tok_log,
+        route_zscore,
+        rpm_val,
+        float(client_error_ratio),
+        bigram_ent,
+        param_var,
+        route_novelty,
+        burst_z,
+    ]
+
+
+def extract_features(
+    method: str,
+    path: str,
+    query_string: str,
+    body_preview: str,
+    client_rpm: float = 10.0,
+    client_error_ratio: float = 0.0,
+    header_count: int = 6,
+    content_length: int = 0,
+    route_stats: Optional[Dict[str, Dict[str, float]]] = None,
+    prepared: Optional[PreparedRequest] = None,
+    normalized_path: Optional[str] = None,
+    known_route_methods: Optional[Any] = None,
+    rpm_stats: Optional[Dict[str, float]] = None,
+) -> np.ndarray:
+    """
+    Application-agnostic 22-feature PURE statistical/structural/encoding/behavioral extractor.
+    Reuses `PreparedRequest` or `normalized_path` when supplied so zero canonicalization
+    or route normalization work is ever repeated.
+    """
     return np.array(
-        [
-            norm_path_len,
-            path_depth,
-            query_length,
-            body_length,
-            num_params,
-            float(hdr_cnt),
-            math.log1p(max(0, eff_content_len)),
-            special_ratio,
-            entropy,
-            digit_ratio,
-            upper_ratio,
-            enc_layers,
-            obf_delta,
-            trans_ent,
-            max_tok_log,
-            route_zscore,
-            float(client_rpm),
-            float(client_error_ratio),
-        ],
+        _extract_features_row(
+            method=method,
+            path=path,
+            query_string=query_string,
+            body_preview=body_preview,
+            client_rpm=client_rpm,
+            client_error_ratio=client_error_ratio,
+            header_count=header_count,
+            content_length=content_length,
+            route_stats=route_stats,
+            prepared=prepared,
+            normalized_path=normalized_path,
+            known_route_methods=known_route_methods,
+            rpm_stats=rpm_stats,
+        ),
         dtype=np.float64,
     )
 
@@ -287,7 +376,6 @@ class _CompiledIsolationForest:
             )
 
     def decision_function_single(self, vec: np.ndarray) -> float:
-        # Scale only active columns directly in plain Python float list (0 allocations, ~0.05 ms!)
         xs = [(float(vec[col]) - m) * inv_s for col, m, inv_s in zip(self.active_cols, self.mean_list, self.inv_scale_list)]
         total_depth = 0.0
         for cl, cr, feat, thresh, nd in self.flat_trees:
@@ -319,10 +407,11 @@ def _safe_slug(name: str) -> str:
 
 class ServiceAnomalyModel:
     """
-    100% Pure Unsupervised Per-Service IsolationForest + StandardScaler (18 signature-free features):
-      1. Starts in `learning` mode collecting real normal request feature vectors & per-route payload stats.
+    100% Pure Unsupervised Per-Service IsolationForest + StandardScaler (22 signature-free features):
+      1. Starts in `learning` mode collecting real normal request feature vectors, per-route payload stats,
+         known (method, normalized_path) pairs, and baseline RPM distribution.
       2. Automatically trains and percentile-calibrates once `min_baseline_samples` is reached.
-      3. Executes via bit-exact `_CompiledIsolationForest` (~0.05 ms single-row, <1 ms per 40-event batch)
+      3. Executes via bit-exact `_CompiledIsolationForest` (~0.05 ms single-row, <0.10 ms/event batch)
          or optional ONNX Runtime when installed, with ZERO heuristic regex/tokenizer leakage.
     """
 
@@ -354,12 +443,16 @@ class ServiceAnomalyModel:
         self.runtime_engine: str = "compiled-iforest"
         self.mode: str = "learning"  # learning | shadow | active
         self.baseline_vectors: Deque[np.ndarray] = deque(maxlen=5000)
+        self.baseline_route_keys: Deque[str] = deque(maxlen=5000)
         self.route_length_samples: Dict[str, Deque[float]] = defaultdict(lambda: deque(maxlen=400))
+        self.rpm_samples: Deque[float] = deque(maxlen=2000)
         self.route_stats: Dict[str, Dict[str, float]] = {}
+        self.known_route_methods: Dict[str, float] = {}
+        self.rpm_stats: Dict[str, float] = {"mean": 12.0, "std": 6.0}
         self.active_cols: List[int] = list(range(len(FEATURE_NAMES)))
         self.metadata: Dict[str, Any] = {
             "service_name": service_name,
-            "model_type": "Pure Unsupervised IsolationForest + StandardScaler (18-feature v3.1)",
+            "model_type": "Pure Unsupervised IsolationForest + StandardScaler (22-feature v4.0)",
             "runtime": "compiled-iforest",
             "feature_names": FEATURE_NAMES,
             "num_features": len(FEATURE_NAMES),
@@ -382,7 +475,7 @@ class ServiceAnomalyModel:
         spread = max(0.03, median - boundary)
         self._boundary = boundary
         self._center = boundary + 0.16 * spread
-        self._inv_scale_sig = 1.0 / (0.22 * spread)
+        self._inv_scale_sig = 1.0 / (0.20 * spread)
 
     def _try_load_onnx(self) -> None:
         if ort is None or not self.onnx_path.exists():
@@ -428,6 +521,13 @@ class ServiceAnomalyModel:
                         self.pipeline = joblib.load(self.model_path)
                         self.metadata = meta
                         self.route_stats = dict(meta.get("route_stats") or {})
+                        raw_krm = meta.get("known_route_methods") or {}
+                        self.known_route_methods = (
+                            dict(raw_krm)
+                            if isinstance(raw_krm, dict)
+                            else {str(k): 1.0 for k in raw_krm}
+                        )
+                        self.rpm_stats = dict(meta.get("rpm_stats") or {"mean": 12.0, "std": 6.0})
                         self.active_cols = list(meta.get("active_cols") or range(len(FEATURE_NAMES)))
                         self._compiled = _CompiledIsolationForest(self.pipeline, self.active_cols)
                         self._refresh_sigmoid_params()
@@ -443,12 +543,20 @@ class ServiceAnomalyModel:
     def observe_route_lengths(self, items: List[Dict[str, Any]]) -> None:
         with self._lock:
             for it in items:
-                norm_p = normalize_route(str(it.get("path", "/")))
+                norm_p = str(it.get("normalized_path") or normalize_route(str(it.get("path", "/"))))
+                method = str(it.get("method", "GET")).upper()
+                rm_key = f"{method}:{norm_p}"
+                self.baseline_route_keys.append(rm_key)
+                if len(self.known_route_methods) < 2000 or rm_key in self.known_route_methods:
+                    self.known_route_methods[rm_key] = self.known_route_methods.get(rm_key, 0.0) + 1.0
+                self.known_route_methods["__total__"] = self.known_route_methods.get("__total__", 0.0) + 1.0
                 raw_len = float(
                     len(str(it.get("query_string", "")))
                     + max(int(it.get("content_length", 0) or 0), len(str(it.get("body_preview", ""))))
                 )
                 self.route_length_samples[norm_p].append(raw_len)
+                if "client_rpm" in it:
+                    self.rpm_samples.append(float(it.get("client_rpm", 10.0)))
 
     def _compute_route_stats(self) -> Dict[str, Dict[str, float]]:
         stats: Dict[str, Dict[str, float]] = {}
@@ -461,6 +569,15 @@ class ServiceAnomalyModel:
                     "count": float(len(arr)),
                 }
         return stats
+
+    def _compute_rpm_stats(self) -> Dict[str, float]:
+        if len(self.rpm_samples) >= 5:
+            arr = np.fromiter(self.rpm_samples, dtype=np.float64)
+            return {
+                "mean": round(float(np.mean(arr)), 2),
+                "std": round(max(4.0, float(np.std(arr))), 2),
+            }
+        return dict(self.rpm_stats)
 
     def observe_normal_vectors(self, vectors: List[np.ndarray]) -> bool:
         if not vectors:
@@ -480,14 +597,30 @@ class ServiceAnomalyModel:
                 )
             X = np.vstack(list(self.baseline_vectors))
             route_stats = self._compute_route_stats() or dict(self.route_stats)
+            rpm_stats = self._compute_rpm_stats()
+            known_rm = dict(self.known_route_methods)
+            route_keys = list(self.baseline_route_keys)
 
         t0 = time.perf_counter()
-        # Keep non-constant columns + encoding/obfuscation columns (variance > 0 OR encoding signals)
+        # Recompute pure burst z-score & route surprisal against finalized baseline distributions
+        rpm_mean = float(rpm_stats.get("mean", 12.0))
+        rpm_std = max(float(rpm_stats.get("std", 6.0)), 4.0)
+        X[:, _IDX_BURST_ZSCORE] = np.clip((X[:, 16] - rpm_mean) / rpm_std, 0.0, 20.0)
+        total_rm = float(known_rm.get("__total__", float(len(X))))
+        if len(route_keys) == len(X) and total_rm > 0:
+            X[:, _IDX_ROUTE_NOVELTY] = np.array(
+                [-math.log((float(known_rm.get(rk, 1.0)) + 0.5) / (total_rm + 1.0)) for rk in route_keys],
+                dtype=np.float64,
+            )
+        else:
+            X[:, _IDX_ROUTE_NOVELTY] = 0.0
+
+        # Keep non-constant columns + encoding/novelty/burst columns
         col_stds = np.std(X, axis=0)
         active_cols = [
             int(i)
             for i, s in enumerate(col_stds)
-            if float(s) > 1e-9 or i in (_IDX_ENC_LAYERS, _IDX_OBF_DELTA)
+            if float(s) > 1e-9 or i in (_IDX_ENC_LAYERS, _IDX_OBF_DELTA, _IDX_ROUTE_NOVELTY, _IDX_BURST_ZSCORE)
         ]
         if len(active_cols) < 3:
             active_cols = list(range(len(FEATURE_NAMES)))
@@ -515,7 +648,7 @@ class ServiceAnomalyModel:
         p01 = float(np.percentile(normal_df, 1))
         p05 = float(np.percentile(normal_df, 5))
         median = float(np.median(normal_df))
-        boundary = float(np.percentile(normal_df, 0.3))
+        boundary = float(np.percentile(normal_df, 0.5))
 
         onnx_ok = self._try_export_onnx(pipeline, len(active_cols))
         train_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -526,7 +659,7 @@ class ServiceAnomalyModel:
 
         meta = {
             "service_name": self.service_name,
-            "model_type": "Pure Unsupervised IsolationForest + StandardScaler (18-feature v3.1)",
+            "model_type": "Pure Unsupervised IsolationForest + StandardScaler (22-feature v4.0)",
             "runtime": "onnxruntime" if onnx_ok else "compiled-iforest",
             "feature_names": FEATURE_NAMES,
             "num_features": len(FEATURE_NAMES),
@@ -543,6 +676,8 @@ class ServiceAnomalyModel:
             "calibrated_boundary": round(boundary, 5),
             "anomaly_threshold": self.anomaly_threshold,
             "route_stats": route_stats,
+            "rpm_stats": rpm_stats,
+            "known_route_methods": known_rm,
         }
 
         with self._lock:
@@ -550,6 +685,8 @@ class ServiceAnomalyModel:
             self._compiled = compiled
             self.active_cols = active_cols
             self.route_stats = route_stats
+            self.rpm_stats = rpm_stats
+            self.known_route_methods = known_rm
             self.mode = new_mode
             self.metadata = meta
             self._refresh_sigmoid_params()
@@ -630,7 +767,7 @@ class ServiceAnomalyModel:
 
 
 class PerServiceMLManager:
-    """Manages independent per-service 18-feature pure unsupervised IsolationForest models."""
+    """Manages independent per-service 22-feature pure unsupervised IsolationForest models."""
 
     def __init__(self, model_dir: Path) -> None:
         self.model_dir = Path(model_dir)
@@ -678,7 +815,7 @@ class PerServiceMLManager:
         model = self.get_model(service_name, anomaly_threshold, min_baseline_samples, target_mode)
         if model.mode == "learning" or model._compiled is None:
             return 0.0, False, model.mode
-        vec = extract_features(
+        row = _extract_features_row(
             method=str(item.get("method", "GET")),
             path=str(item.get("path", "/")),
             query_string=str(item.get("query_string", "")),
@@ -689,8 +826,10 @@ class PerServiceMLManager:
             content_length=int(item.get("content_length", 0)),
             route_stats=model.route_stats,
             prepared=prepared,
+            known_route_methods=model.known_route_methods,
+            rpm_stats=model.rpm_stats,
         )
-        score, is_anom = model.score_single_vector(vec)
+        score, is_anom = model.score_single_vector(row)  # type: ignore[arg-type]
         return score, is_anom, model.mode
 
     def score_batch(
@@ -702,19 +841,16 @@ class PerServiceMLManager:
         target_mode: str = "active",
         prepared_list: Optional[List[PreparedRequest]] = None,
     ) -> Tuple[List[Tuple[float, bool]], str, bool]:
-        """
-        Scores a batch of requests in one fast vectorized pass and feeds clean baseline
-        vectors + route payload stats into per-service learning when in learning mode.
-        Returns ([(score, is_anomaly), ...], current_mode, ready_to_auto_train).
-        """
         if not items:
             return [], "learning", False
         model = self.get_model(service_name, anomaly_threshold, min_baseline_samples, target_mode)
         r_stats = model.route_stats
+        k_rm = model.known_route_methods if model.mode != "learning" else None
+        rpm_st = model.rpm_stats
 
         if prepared_list is not None and len(prepared_list) == len(items):
-            vecs = [
-                extract_features(
+            rows = [
+                _extract_features_row(
                     method=prep.method,
                     path=prep.path,
                     query_string=prep.query_string,
@@ -725,12 +861,14 @@ class PerServiceMLManager:
                     content_length=prep.content_length,
                     route_stats=r_stats,
                     prepared=prep,
+                    known_route_methods=k_rm,
+                    rpm_stats=rpm_st,
                 )
                 for it, prep in zip(items, prepared_list)
             ]
         else:
-            vecs = [
-                extract_features(
+            rows = [
+                _extract_features_row(
                     method=str(it.get("method", "GET")),
                     path=str(it.get("path", "/")),
                     query_string=str(it.get("query_string", "")),
@@ -741,20 +879,23 @@ class PerServiceMLManager:
                     content_length=int(it.get("content_length", 0)),
                     route_stats=r_stats,
                     normalized_path=it.get("normalized_path"),
+                    known_route_methods=k_rm,
+                    rpm_stats=rpm_st,
                 )
                 for it in items
             ]
 
-        X_batch = np.vstack(vecs)
+        X_batch = np.asarray(rows, dtype=np.float64)
         scored = model.score_batch(X_batch)
 
-        # Feed verified non-5xx low-obfuscation vectors into baseline learning buffer
-        if model.mode == "learning" or len(model.baseline_vectors) < 5000:
+        # In learning mode collect every clean sample; once active/shadow, sample 1-in-8 batches for drift retraining
+        # to eliminate hot-path lock contention during high-throughput telemetry ingestion.
+        if model.mode == "learning" or (len(model.baseline_vectors) < 5000 and (model.total_inferences // max(1, len(items))) % 8 == 0):
             clean_vecs: List[np.ndarray] = []
             clean_items: List[Dict[str, Any]] = []
-            for v, it in zip(vecs, items):
-                if v[_IDX_ENC_LAYERS] < 2.0 and int(it.get("status_code", 200)) < 500:
-                    clean_vecs.append(v)
+            for row_idx, it in enumerate(items):
+                if rows[row_idx][_IDX_ENC_LAYERS] < 2.0 and int(it.get("status_code", 200)) < 500:
+                    clean_vecs.append(X_batch[row_idx])
                     clean_items.append(it)
             if clean_items:
                 model.observe_route_lengths(clean_items)

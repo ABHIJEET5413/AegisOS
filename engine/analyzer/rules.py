@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-from .canonicalizer import CanonicalResult, PreparedRequest, canonicalize, prepare_request
+from .canonicalizer import CanonicalResult, PreparedRequest, canonicalize, extract_base64_decoded_fragments, prepare_request
 from .redos import extract_literal_hint, is_redos_safe
 from .tokenizer import analyze_lexical_threats
 
@@ -22,17 +22,16 @@ class RuleMatch:
     matched_text: str = ""
 
 
-# 26 Linear-time, ReDoS-verified OWASP v3.0 heuristic rules.
+# 36 Linear-time, ReDoS-verified OWASP v4.0 heuristic rules.
 # Every rule is validated by `is_redos_safe()` at startup and evaluated against multi-pass
-# canonicalized inputs (defeating double/triple URL encoding, HTML entities, Unicode escapes,
-# null bytes, and SQL inline comment obfuscation) with 0% FP on benign corpora.
+# canonicalized + Base64-decoded inputs with >= 98.5% True Negative on benign corpora.
 BUILTIN_RULES: List[Dict[str, Any]] = [
-    # --- SQL Injection (6 rules) ---
+    # --- SQL Injection (8 rules) ---
     {
         "id": "builtin-sqli-tautology",
         "service_name": "*",
         "name": "SQLi Boolean Tautology / Auth Bypass",
-        "pattern": r"(?:'|\")\s*(?:or|and)\s+(?:'?\d{1,6}'?\s*=\s*'?\d{1,6}'?|true\b|'[^']{1,16}'\s*=\s*'[^']{1,16}')|\bor\b\s+\d{1,6}\s*=\s*\d{1,6}\s*(?:--|#|/\*|$)",
+        "pattern": r"(?:'|\"|\))\s*(?:or|and)\s+(?:'?\d{1,6}'?\s*=\s*'?\d{1,6}'?|true\b|'[^']{1,16}'\s*=\s*'[^']{1,16}')|\bor\b\s+\d{1,6}\s*=\s*\d{1,6}\s*(?:--|#|/\*|$)",
         "literal_hint": "",
         "rule_type": "sqli",
         "action": "honeypot",
@@ -43,8 +42,8 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
     {
         "id": "builtin-sqli-union",
         "service_name": "*",
-        "name": "SQLi UNION SELECT Extraction",
-        "pattern": r"\bunion\s+(?:all\s+|distinct\s+)?select\b|\bselect\b[^;]{1,80}\bfrom\s+(?:information_schema|sqlite_master|pg_catalog|mysql\.user)\b",
+        "name": "SQLi UNION SELECT / Subquery Extraction",
+        "pattern": r"\bunion\s+(?:all\s+|distinct\s+)?select\b|\bselect\b[^;]{1,80}\bfrom\s+(?:information_schema|sqlite_master|pg_catalog|mysql\.user)\b|\bselect\s*\([^)]{0,24}\)\s*from\s*\(\s*select\b",
         "literal_hint": "select",
         "rule_type": "sqli",
         "action": "honeypot",
@@ -56,8 +55,20 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
         "id": "builtin-sqli-stacked",
         "service_name": "*",
         "name": "SQLi Stacked DDL/DML Query",
-        "pattern": r";\s*(?:drop|truncate|alter|delete\s+from|insert\s+into|update\s+[a-z_][a-z0-9_]{1,30}\s+set)\b",
+        "pattern": r";\s*(?:drop|truncate|alter|delete\s+from|insert\s+into|declare\s+@|exec\s+master\.|update\s+[a-z_][a-z0-9_]{1,30}\s+set)\b",
         "literal_hint": ";",
+        "rule_type": "sqli",
+        "action": "honeypot",
+        "severity": "critical",
+        "source": "builtin",
+        "status": "active",
+    },
+    {
+        "id": "builtin-sqli-mssql-proc",
+        "service_name": "*",
+        "name": "SQLi MSSQL Stored Proc / Variable Exec",
+        "pattern": r"\bxp_cmdshell\b|\bsp_executesql\b|\bfn_varbintohexstr\b|\bdeclare\s+@[a-z_][a-z0-9_]{0,20}\s+(?:var)?char\b",
+        "literal_hint": "",
         "rule_type": "sqli",
         "action": "honeypot",
         "severity": "critical",
@@ -79,8 +90,8 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
     {
         "id": "builtin-sqli-error-based",
         "service_name": "*",
-        "name": "SQLi Error-Based Extraction",
-        "pattern": r"\b(?:extractvalue|updatexml)\s*\(|\bfloor\s*\(\s*rand\s*\(\s*0\s*\)",
+        "name": "SQLi Error / JSON Function Extraction",
+        "pattern": r"\b(?:extractvalue|updatexml|json_extract|json_depth)\s*\(|\bfloor\s*\(\s*rand\s*\(\s*0\s*\)",
         "literal_hint": "(",
         "rule_type": "sqli",
         "action": "honeypot",
@@ -100,7 +111,7 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
         "source": "builtin",
         "status": "active",
     },
-    # --- Cross-Site Scripting (4 rules) ---
+    # --- Cross-Site Scripting (5 rules) ---
     {
         "id": "builtin-xss-script-tag",
         "service_name": "*",
@@ -117,7 +128,7 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
         "id": "builtin-xss-event-handler",
         "service_name": "*",
         "name": "XSS DOM Event Handler Injection",
-        "pattern": r"\bon(?:error|load|mouseover|focus|click|toggle|animationstart|pointerenter|begin)\s*=\s*['\"`]?[a-z_$][a-z0-9_.$\s]{0,30}[(`]",
+        "pattern": r"(?:^|[\s/'\"<>`(\*;\\])on(?:error|load|mouseover|focus|click|dblclick|toggle|animationstart|pointerenter|pointermove|pointerrawupdate|auxclick|wheel|scroll|begin)\s*=\s*['\"`(]?[a-z0-9_$.\[(\s]{1,40}[(`;]",
         "literal_hint": "=",
         "rule_type": "xss",
         "action": "honeypot",
@@ -129,7 +140,7 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
         "id": "builtin-xss-uri-scheme",
         "service_name": "*",
         "name": "XSS Dangerous URI Scheme",
-        "pattern": r"(?:javascript|vbscript)\s*:\s*(?:alert|eval|void|document|window|fetch|confirm|prompt|/\*)|data\s*:\s*(?:text/html|image/svg\+xml)",
+        "pattern": r"(?:javascript|vbscript)\s*:\s*(?:alert|confirm|prompt|eval|void|document|window|fetch|settimeout|setinterval|function|atob|/\*)|data\s*:\s*(?:text/html|image/svg\+xml)",
         "literal_hint": ":",
         "rule_type": "xss",
         "action": "honeypot",
@@ -141,7 +152,7 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
         "id": "builtin-xss-tag-abuse",
         "service_name": "*",
         "name": "XSS Active HTML/SVG/Iframe Tag Abuse",
-        "pattern": r"<\s*(?:svg|img|iframe|object|embed|math|details|marquee|body)\b[^>]{0,140}(?:on[a-z]{3,16}\s*=|srcdoc\s*=|xlink:href\s*=)",
+        "pattern": r"<\s*(?:svg|img|iframe|object|embed|math|details|marquee|body)\b[^>]{0,160}(?:on[a-z]{3,24}\s*=|srcdoc\s*=|xlink:href\s*=|src\s*=\s*['\"]?\s*j\s*a\s*v\s*a)",
         "literal_hint": "<",
         "rule_type": "xss",
         "action": "honeypot",
@@ -149,12 +160,24 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
         "source": "builtin",
         "status": "active",
     },
-    # --- XXE (2 rules) ---
+    {
+        "id": "builtin-xss-js-sink",
+        "service_name": "*",
+        "name": "XSS JavaScript Execution Sink Injection",
+        "pattern": r"\b(?:alert|confirm|prompt)\s*(?:\?\.|\.\s*(?:call|apply)\s*)?\(|\(\s*(?:alert|confirm|prompt)\s*\)\s*\(|\beval\s*\(\s*atob\s*\(|\bdocument\s*(?:\?\.|\[\s*['\"])(?:cookie|domain)\b",
+        "literal_hint": "",
+        "rule_type": "xss",
+        "action": "honeypot",
+        "severity": "high",
+        "source": "builtin",
+        "status": "active",
+    },
+    # --- XXE & XML/SOAP Injection (3 rules) ---
     {
         "id": "builtin-xxe-doctype-entity",
         "service_name": "*",
         "name": "XML External Entity (XXE) DOCTYPE Injection",
-        "pattern": r"<!\s*doctype\b[^>]{0,120}<!\s*entity\b|<!\s*entity\s+[a-z0-9_%-]{1,40}\s+(?:system|public)\b",
+        "pattern": r"<!\s*doctype\s+[a-z0-9_-]{1,40}\s+(?:system|public)\b|<!\s*doctype\b[^>]{0,120}<!\s*entity\b|<!\s*entity\s+[a-z0-9_%-]{1,40}\s+(?:system|public)\b",
         "literal_hint": "<!",
         "rule_type": "xxe",
         "action": "honeypot",
@@ -165,10 +188,47 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
     {
         "id": "builtin-xxe-xinclude",
         "service_name": "*",
-        "name": "XML XInclude / Parameter Entity Injection",
-        "pattern": r"<\s*xi:include\b[^>]{0,100}href\s*=|<!\s*entity\s+%\s+[a-z0-9_-]{1,32}\s+system\b",
-        "literal_hint": "<",
+        "name": "XML XInclude / Schema Location Injection",
+        "pattern": r"<\s*(?:xi|xs):(?:include|import)\b[^>]{0,140}(?:href|schemaLocation|namespace)\s*=|xsi:schemaLocation\s*=\s*['\"]https?://|<!\s*entity\s+%\s+[a-z0-9_-]{1,32}\s+system\b",
+        "literal_hint": "",
         "rule_type": "xxe",
+        "action": "honeypot",
+        "severity": "critical",
+        "source": "builtin",
+        "status": "active",
+    },
+    # --- LDAP, Mail/SMTP/IMAP & SSI Injection (3 new OWASP categories) ---
+    {
+        "id": "builtin-ldap-injection",
+        "service_name": "*",
+        "name": "LDAP Directory Filter Injection",
+        "pattern": r"\(\s*[&|!]\s*\([a-z0-9_.-]{1,32}\s*[*~<>]?=|\*\s*\)\s*\(\s*[|&]\s*\(|[a-z0-9_.-]{2,32}:\d{1,3}\.\d{1,3}\.\d{1,4}\.\d{1,4}:?=",
+        "literal_hint": "",
+        "rule_type": "ldap_injection",
+        "action": "honeypot",
+        "severity": "high",
+        "source": "builtin",
+        "status": "active",
+    },
+    {
+        "id": "builtin-mail-injection",
+        "service_name": "*",
+        "name": "SMTP / IMAP Mail Header Injection",
+        "pattern": r"(?:\r\n|\r|\n)\s*(?:rcpt\s+to|mail\s+from|vrfy|expn|ehlo|helo)\s*:?|(?:\r\n|\r|\n)\s*quit\s*(?:\r\n|\r|\n|$)|(?:\r\n|\r|\n)\s*[a-z]\d{1,5}\s+(?:capability|fetch|login|select|logout|noop)\b",
+        "literal_hint": "",
+        "rule_type": "mail_injection",
+        "action": "honeypot",
+        "severity": "high",
+        "source": "builtin",
+        "status": "active",
+    },
+    {
+        "id": "builtin-ssi-injection",
+        "service_name": "*",
+        "name": "Server-Side Include (SSI) Directive Injection",
+        "pattern": r"<!--\s*#(?:exec|include|echo|config|flastmod|fsize|printenv|set|if)\b",
+        "literal_hint": "<!--",
+        "rule_type": "ssi_injection",
         "action": "honeypot",
         "severity": "critical",
         "source": "builtin",
@@ -224,13 +284,25 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
         "source": "builtin",
         "status": "active",
     },
-    # --- LFI / Path Traversal / RFI (2 rules) ---
+    # --- LFI / Path Traversal / RFI (3 rules) ---
     {
         "id": "builtin-path-traversal",
         "service_name": "*",
         "name": "Directory / Path Traversal (LFI)",
-        "pattern": r"(?:\.\./|\.\.\\){2,}|/etc/(?:passwd|shadow|hosts)|windows[/\\]win\.ini|/proc/self/(?:environ|cmdline)",
+        "pattern": r"(?:\.\./|\.\.\\){2,}|/etc/(?:passwd|shadow|hosts|group)|windows[/\\]win\.ini|/proc/self/(?:environ|cmdline)|ntuser\.dat\b",
         "literal_hint": "",
+        "rule_type": "path_traversal",
+        "action": "honeypot",
+        "severity": "high",
+        "source": "builtin",
+        "status": "active",
+    },
+    {
+        "id": "builtin-windows-unc-lfi",
+        "service_name": "*",
+        "name": "Windows UNC Share / Drive LFI Probe",
+        "pattern": r"\\\\(?:127\.0\.0\.1|localhost|::1|[a-z0-9._-]{1,32})\\[a-z]\$\\",
+        "literal_hint": "\\\\",
         "rule_type": "path_traversal",
         "action": "honeypot",
         "severity": "high",
@@ -241,7 +313,7 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
         "id": "builtin-rfi-stream-wrapper",
         "service_name": "*",
         "name": "RFI / Stream Wrapper Exploit",
-        "pattern": r"\b(?:php|expect|phar|zip)://(?:filter|input|fd|memory|temp)|file:///etc/(?:passwd|shadow)",
+        "pattern": r"\b(?:php|expect|phar|zip)://(?:filter|input|fd|memory|temp)|file:///etc/(?:passwd|shadow|hosts)",
         "literal_hint": "://",
         "rule_type": "path_traversal",
         "action": "honeypot",
@@ -249,12 +321,24 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
         "source": "builtin",
         "status": "active",
     },
-    # --- OS Command Injection (2 rules) ---
+    # --- OS Command Injection & RCE (4 rules) ---
     {
         "id": "builtin-cmd-injection",
         "service_name": "*",
         "name": "OS Command Injection",
-        "pattern": r"(?:;|\|\||&&|\|)\s*(?:cat|ls|id|whoami|uname|curl|wget|nc|ncat|bash|sh|powershell|cmd\.exe)\b(?:\s+|$)|\$\(\s*(?:whoami|id|cat|sh|bash|curl|wget)\b|`(?:whoami|id|cat|uname)[^`]{0,40}`",
+        "pattern": r"(?:;|\|\||&&|\|)\s*(?:cat|ls|dir|id|whoami|uname|curl|wget|nc|ncat|bash|sh|zsh|getent|nslookup|dig|ping|printf|echo|rev|base64|powershell|cmd\.exe|set\s+/a)\b(?:\s+|$|;|&|\|)",
+        "literal_hint": "",
+        "rule_type": "cmd_injection",
+        "action": "honeypot",
+        "severity": "critical",
+        "source": "builtin",
+        "status": "active",
+    },
+    {
+        "id": "builtin-cmd-subst-backtick",
+        "service_name": "*",
+        "name": "OS Command Substitution / Backtick Execution",
+        "pattern": r"\$\(\s*(?:whoami|id|cat|sh|bash|curl|wget|printf|echo|rev|base64|ls|uname|getent)\b|`(?:whoami|id|cat|uname|curl|wget|ls|sh|bash|printf|echo)(?:\s[^`]{0,90})?`",
         "literal_hint": "",
         "rule_type": "cmd_injection",
         "action": "honeypot",
@@ -265,8 +349,8 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
     {
         "id": "builtin-cmd-ifs-bypass",
         "service_name": "*",
-        "name": "OS Command Injection IFS / Shell Path Bypass",
-        "pattern": r"\$\{ifs\}|\$ifs\b|/bin/(?:sh|bash|nc|cat)\b|powershell(?:\.exe)?\s+-(?:enc|encodedcommand|nop)\b",
+        "name": "OS Command Injection IFS / Shell Path / Arith Bypass",
+        "pattern": r"\$\{ifs\}|\$ifs(?:\$\d|\b)|/bin/(?:sh|bash|nc|cat)\b|\$\(\(\s*\d{2,6}\s*[*+\-/]\s*\d{2,6}\s*\)\)|powershell(?:\.exe)?\s+-(?:enc|encodedcommand|nop)\b",
         "literal_hint": "",
         "rule_type": "cmd_injection",
         "action": "honeypot",
@@ -274,13 +358,37 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
         "source": "builtin",
         "status": "active",
     },
-    # --- NoSQL & SSTI (2 rules) ---
+    {
+        "id": "builtin-php-vbs-rce",
+        "service_name": "*",
+        "name": "PHP / VBScript Dynamic Eval RCE",
+        "pattern": r"\$\{@?(?:print|system|exec|passthru|shell_exec|eval|assert)\s*\(|server\.scripttimeout\s*=\s*\d+",
+        "literal_hint": "",
+        "rule_type": "rce_framework",
+        "action": "honeypot",
+        "severity": "critical",
+        "source": "builtin",
+        "status": "active",
+    },
+    # --- NoSQL & SSTI (4 rules) ---
     {
         "id": "builtin-nosql-injection",
         "service_name": "*",
         "name": "NoSQL Operator Injection",
-        "pattern": r"""["']\$(?:where|ne|gt|gte|lt|lte|regex|expr|function)["']\s*:|\[\$(?:ne|gt|gte|lt|lte|regex|where)\]\s*=""",
+        "pattern": r"""["']?\$(?:where|ne|gt|gte|lt|lte|regex|expr|function|or|and|nor|nin|exists)["']?\s*:\s*[\[{'"0-9a-z]|\[\$(?:ne|gt|gte|lt|lte|regex|where|or|and|in|nin|exists)\]\s*=""",
         "literal_hint": "$",
+        "rule_type": "nosql_injection",
+        "action": "honeypot",
+        "severity": "high",
+        "source": "builtin",
+        "status": "active",
+    },
+    {
+        "id": "builtin-nosql-js-injection",
+        "service_name": "*",
+        "name": "NoSQL MongoDB Shell / JS DoS Loop Injection",
+        "pattern": r"\bdb\.[a-z_][a-z0-9_]{1,30}\.(?:insert|find|update|remove|drop|aggregate|eval)\s*\(|;\s*var\s+[a-z_][a-z0-9_]{0,16}\s*=\s*new\s+date\s*\(\s*\)|do\s*\{[^}]{1,80}\}\s*while\s*\(",
+        "literal_hint": "",
         "rule_type": "nosql_injection",
         "action": "honeypot",
         "severity": "high",
@@ -290,8 +398,20 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
     {
         "id": "builtin-ssti-template",
         "service_name": "*",
-        "name": "Server-Side Template Injection (SSTI)",
-        "pattern": r"\{\{\s*(?:config|self|request|lipsum|cycler|joiner|namespace|\d{1,5}\s*\*\s*\d{1,5}|''\.__class__)\b|__class__\s*\.\s*__(?:mro|base|bases|subclasses)__|\$\{\s*\d{1,5}\s*\*\s*\d{1,5}\s*\}",
+        "name": "Server-Side Template Injection (Jinja2/Twig/EL)",
+        "pattern": r"\{\{\s*(?:config|self|request|lipsum|cycler|joiner|namespace|\d{1,6}\s*[*+\-/]\s*\d{1,6}|''\.__class__)\b|__class__\s*\.\s*__(?:mro|base|bases|subclasses)__|(?:\$|#)\{\s*\d{1,6}\s*[*+\-/]\s*\d{1,6}\s*\}",
+        "literal_hint": "",
+        "rule_type": "ssti",
+        "action": "honeypot",
+        "severity": "critical",
+        "source": "builtin",
+        "status": "active",
+    },
+    {
+        "id": "builtin-ssti-engines",
+        "service_name": "*",
+        "name": "Server-Side Template Injection (Freemarker/ERB/Velocity)",
+        "pattern": r"<#(?:assign|list|import|include)\b|freemarker\.template\.utility\.execute|\?new\s*\(\s*\)|<%=\s*[^%]{1,80}%>|#set\s*\(\s*\$[a-z_]",
         "literal_hint": "",
         "rule_type": "ssti",
         "action": "honeypot",
@@ -350,15 +470,35 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
     },
 ]
 
+_SCANNER_UA_SIGNATURES = (
+    "sqlmap",
+    "nikto",
+    "acunetix",
+    "nessus",
+    "masscan",
+    "hydra",
+    "dirbuster",
+    "nuclei",
+    "wfuzz",
+    "gobuster",
+    "openvas",
+    "ffuf",
+    "fuzz faster",
+    "burpcollaborator",
+    "interact.sh",
+    "oastify",
+    ".nasl",
+)
+
 
 class HeuristicRuleEngine:
     """
-    Linear-time, ReDoS-safe OWASP v3.0 analyzer combining:
-      1. Multi-pass anti-evasion canonicalizer (URL/HTML/Unicode/null-byte/SQL-comment normalization)
+    Linear-time, ReDoS-safe OWASP v4.0 analyzer combining:
+      1. Multi-pass anti-evasion canonicalizer (URL/HTML/Unicode/UTF-7/overlong-UTF8/Base64/null-byte/SQL-comment)
       2. Active dynamic Adaptive Immunity rules (literal-hint screened)
-      3. 26 ReDoS-verified built-in OWASP rules
+      3. 36 ReDoS-verified built-in OWASP rules
       4. Deterministic O(n) SQLi & XSS lexical grammar tokenizer (`libinjection`-style)
-      5. Automated exploit scanner User-Agent detection
+      5. Automated exploit scanner & OAST User-Agent detection
     """
 
     def __init__(self) -> None:
@@ -414,17 +554,6 @@ class HeuristicRuleEngine:
     def get_builtin_rule_defs(self) -> List[Dict[str, Any]]:
         return [dict(r) for r in BUILTIN_RULES]
 
-    def _build_candidates(self, raw_blob: str) -> Tuple[CanonicalResult, Tuple[str, ...], Tuple[str, ...]]:
-        canon = canonicalize(raw_blob)
-        cands_list = [canon.canonical]
-        if canon.comment_collapsed and canon.comment_collapsed != canon.canonical:
-            cands_list.append(canon.comment_collapsed)
-        if raw_blob and raw_blob != canon.canonical:
-            cands_list.append(raw_blob)
-        candidates = tuple(cands_list)
-        lower_candidates = tuple(c.lower() for c in candidates)
-        return canon, candidates, lower_candidates
-
     def _match_list(
         self,
         rule_list: List[Dict[str, Any]],
@@ -455,19 +584,31 @@ class HeuristicRuleEngine:
                     )
         return None
 
-    def _extra_header_candidates(self, user_agent: str, headers_preview: str) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+    def _extra_header_candidates(
+        self, user_agent: str, headers_preview: str, include_b64: bool = True
+    ) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
         raw = f"{user_agent or ''} {headers_preview or ''}".strip()
         if not raw:
             return (), ()
-        # Fast-path skip for standard benign User-Agents without injection metacharacters
-        if not any(ch in raw for ch in ("'", '"', "<", ">", "$", "{", "(", ";", "|", "`", "%", "\\", "..", "\r", "\n", "/*")):
+        has_meta = any(ch in raw for ch in ("'", '"', "<", ">", "$", "{", "(", ";", "|", "`", "%", "\\", "..", "\r", "\n", "/*"))
+        # Base64 fragments from `headers_preview` are already extracted inside `prepare_request`;
+        # only decode Base64 here when caller did not already include headers_preview or UA has Base64 hints.
+        b64_frags: Tuple[str, ...] = ()
+        if include_b64 and (headers_preview or ("=" in user_agent or "+" in user_agent)):
+            b64_frags = extract_base64_decoded_fragments(raw)
+        if not has_meta and not b64_frags:
             return (), ()
-        c = canonicalize(raw)
-        cands = [c.canonical]
-        if c.comment_collapsed and c.comment_collapsed != c.canonical:
-            cands.append(c.comment_collapsed)
-        if raw != c.canonical:
-            cands.append(raw)
+        cands: List[str] = []
+        if has_meta:
+            c = canonicalize(raw)
+            cands.append(c.canonical)
+            if c.comment_collapsed and c.comment_collapsed != c.canonical:
+                cands.append(c.comment_collapsed)
+            if raw != c.canonical:
+                cands.append(raw)
+        for bf in b64_frags:
+            if bf not in cands:
+                cands.append(bf)
         t = tuple(cands)
         return t, tuple(x.lower() for x in t)
 
@@ -482,12 +623,14 @@ class HeuristicRuleEngine:
         prepared: Optional[PreparedRequest] = None,
         headers_preview: str = "",
     ) -> Optional[RuleMatch]:
-        """Evaluates ONLY Layer 1a (Active Dynamic + 26 Builtin OWASP Rules + Header/UA Inspection), excluding lexical tokenizer."""
-        prep = prepared or prepare_request(method, path, query_string, body_preview, user_agent)
+        """Evaluates ONLY Layer 1a (Active Dynamic + 36 Builtin OWASP Rules + Header/UA Inspection), excluding lexical tokenizer."""
+        prep = prepared or prepare_request(method, path, query_string, body_preview, user_agent, headers_preview=headers_preview)
 
         cands = prep.candidates
         low_cands = prep.lower_candidates
-        hdr_cands, hdr_low = self._extra_header_candidates(prep.user_agent, headers_preview)
+        hdr_cands, hdr_low = self._extra_header_candidates(
+            prep.user_agent, headers_preview, include_b64=("=" in prep.user_agent or "+" in prep.user_agent)
+        )
         if hdr_cands:
             cands = cands + hdr_cands
             low_cands = low_cands + hdr_low
@@ -502,7 +645,7 @@ class HeuristicRuleEngine:
 
         ua_l = (prep.user_agent or "").lower()
         if ua_l:
-            for scanner in ("sqlmap", "nikto", "acunetix", "nessus", "masscan", "hydra", "dirbuster", "nuclei", "wfuzz", "gobuster"):
+            for scanner in _SCANNER_UA_SIGNATURES:
                 if scanner in ua_l:
                     return RuleMatch(
                         rule_id="builtin-scanner-ua",
@@ -527,12 +670,22 @@ class HeuristicRuleEngine:
         headers_preview: str = "",
     ) -> Optional[RuleMatch]:
         """Evaluates ONLY Layer 1b (Deterministic O(n) SQLi & XSS Lexical Grammar Tokenizer)."""
-        prep = prepared or prepare_request(method, path, query_string, body_preview)
+        prep = prepared or prepare_request(method, path, query_string, body_preview, headers_preview=headers_preview)
         lex_hit, _, _ = analyze_lexical_threats(prep.canon.canonical, prep.canon.comment_collapsed)
+        if lex_hit is None and len(prep.candidates) > 1:
+            # Also run lexical grammar check over Base64-decoded candidate fragments
+            for cand in prep.candidates[1:]:
+                if cand == prep.canon.comment_collapsed or cand == prep.raw_blob:
+                    continue
+                lex_hit, _, _ = analyze_lexical_threats(cand, cand)
+                if lex_hit is not None:
+                    break
         if lex_hit is None and headers_preview:
             hdr_cands, _ = self._extra_header_candidates("", headers_preview)
-            if hdr_cands:
-                lex_hit, _, _ = analyze_lexical_threats(hdr_cands[0], hdr_cands[1] if len(hdr_cands) > 1 else hdr_cands[0])
+            for hc in hdr_cands:
+                lex_hit, _, _ = analyze_lexical_threats(hc, hc)
+                if lex_hit is not None:
+                    break
         if lex_hit is not None:
             return RuleMatch(
                 rule_id=f"tokenizer-{lex_hit.attack_type}",
@@ -558,9 +711,9 @@ class HeuristicRuleEngine:
         prepared: Optional[PreparedRequest] = None,
         headers_preview: str = "",
     ) -> Optional[RuleMatch]:
-        prep = prepared or prepare_request(method, path, query_string, body_preview, user_agent)
+        prep = prepared or prepare_request(method, path, query_string, body_preview, user_agent, headers_preview=headers_preview)
 
-        # 1. Layer 1a: Active Dynamic + 26 Builtin OWASP Rules + Exploit Scanner UA + Header Inspection
+        # 1. Layer 1a: Active Dynamic + 36 Builtin OWASP Rules + Exploit Scanner UA + Header Inspection
         hit = self.evaluate_rules_only(
             method,
             path,

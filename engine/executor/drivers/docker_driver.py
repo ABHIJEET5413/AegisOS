@@ -26,16 +26,17 @@ class DockerDriver(OrchestratorDriver):
         self.engine_cfg = engine_cfg
         self._client: Any = None
         self._seq: int = 1
+        self._connect_attempted: bool = False
         self._http = httpx.AsyncClient(timeout=httpx.Timeout(1.8, connect=0.8), trust_env=False)
-        self._try_connect()
 
     def _try_connect(self) -> bool:
         if self._client is not None:
             return True
+        self._connect_attempted = True
         try:
             import docker
 
-            client = docker.from_env(timeout=3)
+            client = docker.from_env(timeout=2)
             client.ping()
             self._client = client
             return True
@@ -49,7 +50,7 @@ class DockerDriver(OrchestratorDriver):
         return self._client is not None
 
     async def discover(self, svc: ServiceConfig) -> List[ManagedReplica]:
-        if not self._try_connect():
+        if not await asyncio.to_thread(self._try_connect):
             return []
 
         def _list() -> List[ManagedReplica]:

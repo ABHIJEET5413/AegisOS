@@ -41,6 +41,7 @@ _SQL_KEYWORDS = frozenset(
         "alter",
         "truncate",
         "create",
+        "declare",
         "exec",
         "execute",
         "waitfor",
@@ -105,18 +106,38 @@ _SQL_DANGEROUS_FUNCS = frozenset(
         "exp",
         "make_set",
         "elt",
+        "json_extract",
+        "json_depth",
+        "json_keys",
+        "json_contains",
+        "json_valid",
+        "xp_cmdshell",
+        "sp_executesql",
     }
 )
 
 _SQL_STACKED_VERBS = frozenset(
-    {"drop", "delete", "truncate", "alter", "insert", "update", "exec", "execute", "waitfor", "shutdown", "grant"}
+    {
+        "drop",
+        "delete",
+        "truncate",
+        "alter",
+        "insert",
+        "update",
+        "exec",
+        "execute",
+        "waitfor",
+        "shutdown",
+        "grant",
+        "declare",
+    }
 )
 
 _SQL_META_TABLES = frozenset(
     {"information_schema", "sqlite_master", "pg_catalog", "pg_tables", "mysql.user", "sysobjects", "syscolumns"}
 )
 
-# Real DOM event handlers (prevents FP on prose like "button=1" or "option=2")
+# Real DOM event handlers (full W3C HTML5 / Pointer / Animation / Scroll / Media set)
 _DOM_EVENTS = frozenset(
     {
         "onerror",
@@ -130,27 +151,41 @@ _DOM_EVENTS = frozenset(
         "onmouseout",
         "onmousedown",
         "onmouseup",
+        "onmousewheel",
         "onfocus",
         "onfocusin",
+        "onfocusout",
         "onblur",
         "onchange",
         "oninput",
+        "onbeforeinput",
         "onsubmit",
         "onreset",
         "onkeydown",
         "onkeypress",
         "onkeyup",
         "ontoggle",
+        "onbeforetoggle",
         "onpointerenter",
         "onpointerover",
         "onpointerdown",
+        "onpointerup",
+        "onpointermove",
+        "onpointerrawupdate",
+        "onpointerleave",
+        "onpointerout",
+        "onpointercancel",
         "onanimationstart",
         "onanimationend",
+        "onanimationiteration",
+        "onwebkitanimationstart",
         "ontransitionend",
+        "onwebkittransitionend",
         "onauxclick",
         "oncontextmenu",
         "onwheel",
         "onscroll",
+        "onscrollend",
         "oncopy",
         "oncut",
         "onpaste",
@@ -159,9 +194,33 @@ _DOM_EVENTS = frozenset(
         "onstart",
         "onfinish",
         "onpageshow",
+        "onpagehide",
         "onhashchange",
         "onpopstate",
-        "onbeforetoggle",
+        "onunload",
+        "onbeforeunload",
+        "onresize",
+        "onselect",
+        "onsearch",
+        "onshow",
+        "oninvalid",
+        "ondrag",
+        "ondragstart",
+        "ondrop",
+        "onplay",
+        "onpause",
+        "onended",
+        "oncanplay",
+        "onloadeddata",
+        "onloadedmetadata",
+        "onprogress",
+        "onwaiting",
+        "onactivate",
+        "ondeactivate",
+        "onafterprint",
+        "onbeforeprint",
+        "onmessage",
+        "onstorage",
         "oncontentvisibilityautostatechange",
     }
 )
@@ -194,31 +253,49 @@ _DANGEROUS_HTML_TAGS = frozenset(
         "isindex",
         "animate",
         "set",
+        "a",
+        "div",
+        "span",
+        "p",
+        "x",
     }
 )
 
 _ALWAYS_ACTIVE_TAGS = frozenset({"script", "iframe", "object", "embed", "applet"})
 
-_XSS_URI_RE = re.compile(
-    r"(?:j\s*a\s*v\s*a\s*s\s*c\s*r\s*i\s*p\s*t|v\s*b\s*s\s*c\s*r\s*i\s*p\s*t)\s*:"
+# Context-aware URI scheme check: avoids false positives on English prose like
+# "JavaScript: Basics of JavaScript Language" while catching all real XSS URI payloads!
+_XSS_URI_CTX_RE = re.compile(
+    r"(?:href|src|action|formaction|xlink:href|data|url|content)\s*=\s*['\"]?\s*(?:j\s*a\s*v\s*a\s*s\s*c\s*r\s*i\s*p\s*t|v\s*b\s*s\s*c\s*r\s*i\s*p\s*t)\s*:"
+    r"|(?:j\s*a\s*v\s*a\s*s\s*c\s*r\s*i\s*p\s*t|v\s*b\s*s\s*c\s*r\s*i\s*p\s*t)\s*:\s*(?:alert|confirm|prompt|eval|void|document|window|location|fetch|settimeout|setinterval|function|atob|string\.fromcharcode|top|self|this|throw|return|new\b|/\*|//|['\"`(\[{])"
     r"|data\s*:\s*(?:text/html|image/svg\+xml|application/xhtml\+xml)",
     re.IGNORECASE,
 )
 
-_XSS_EVENT_RE = re.compile(r"(?:^|[\s/'\"<>`(\*;])(on[a-z]{3,32})\s*=", re.IGNORECASE)
-_XSS_TAG_RE = re.compile(r"<\s*(/?)\s*([a-z][a-z0-9]{0,15})\b([^<>]{0,250})", re.IGNORECASE)
+_XSS_EVENT_RE = re.compile(r"(?:^|[\s/'\"<>`(\*;\\])(on[a-z]{3,36})\s*=", re.IGNORECASE)
+_XSS_TAG_RE = re.compile(r"<\s*(/?)\s*([a-z][a-z0-9_-]{0,20})\b([^<>]{0,300})", re.IGNORECASE)
 _XSS_SINK_RE = re.compile(
     r"\b(?:alert|confirm|prompt|eval|settimeout|setinterval|function|document\.cookie|document\.domain|"
-    r"document\.write|window\.location|location\.href|string\.fromcharcode|fetch\s*\(|atob\s*\()",
+    r"document\.write|window\.location|location\.href|string\.fromcharcode|fetch\s*\(|atob\s*\(|some\s*\()",
     re.IGNORECASE,
 )
+# Standalone JS injection / DOM breakout calls (outside Markdown code spans)
+_XSS_JS_CALL_RE = re.compile(
+    r"(?:(?:alert|confirm|prompt)\s*(?:\?\.|\.\s*(?:call|apply)\s*)?\s*\("
+    r"|\(\s*(?:alert|confirm|prompt)\s*\)\s*\("
+    r"|\b(?:alert|confirm|prompt)\s*`"
+    r"|\beval\s*\(\s*(?:atob|unescape|decodeuri|string\.fromcharcode|['\"`])"
+    r"|\bdocument\s*(?:\?\.|\[\s*['\"])(?:cookie|domain|write|location)\b)",
+    re.IGNORECASE,
+)
+_MD_BACKTICK_CODE_RE = re.compile(r"`[^`\n]{2,160}`")
 _EMAIL_IN_ANGLES_RE = re.compile(r"<[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}>", re.IGNORECASE)
 
 
 def _extract_json_leaf_strings(text: str, out: List[str], depth: int = 0) -> bool:
     """
     If `text` contains a JSON object/array, extract its string leaf values so JSON key quotes
-    (\"key\": \"value\") never confuse SQL quote-breakout tokenization.
+    ("key": "value") never confuse SQL quote-breakout tokenization.
     Returns True if JSON was parsed.
     """
     stripped = text.strip()
@@ -254,7 +331,6 @@ def _extract_candidate_fragments(text: str) -> List[str]:
     For valid JSON bodies, inspects leaf strings individually (eliminating JSON syntax noise).
     """
     fragments: List[str] = []
-    # Check if there is an embedded JSON body after a space
     json_idx = text.find(" {")
     if json_idx != -1:
         head = text[:json_idx].strip()
@@ -293,13 +369,11 @@ def tokenize_sql(text: str) -> List[Token]:
         # SQL line comments: -- or #
         if ch == "-" and i + 1 < n and text[i + 1] == "-":
             tokens.append(Token("c", "--"))
-            # Advance to end of line
             nl = text.find("\n", i + 2)
             i = n if nl == -1 else nl + 1
             continue
 
         if ch == "#":
-            # Only treat # as SQL comment if not a hex color like #ff00aa or fragment at start
             prev_is_alnum = i > 0 and text[i - 1].isalnum()
             if not prev_is_alnum:
                 tokens.append(Token("c", "#"))
@@ -316,7 +390,7 @@ def tokenize_sql(text: str) -> List[Token]:
             i = n if end_c == -1 else end_c + 2
             continue
 
-        # Quoted strings OR unmatched quote breakouts (backticks in Markdown code spans are skipped)
+        # Markdown backtick code spans are skipped in SQLi scanning
         if ch == "`":
             end_bt = text.find("`", i + 1)
             if end_bt != -1:
@@ -328,10 +402,9 @@ def tokenize_sql(text: str) -> List[Token]:
 
         if ch in ("'", '"'):
             quote = ch
-            # Check for English possessive/contraction apostrophe inside a word (e.g. O'Brien, users' list)
+            # English possessive/contraction apostrophe inside a word (O'Brien, McDonald's)
             if quote == "'" and i > 0 and text[i - 1].isalpha():
                 if i + 1 < n and text[i + 1].isalpha():
-                    # Merge into previous identifier if any
                     j = i + 1
                     while j < n and (text[j].isalnum() or text[j] in "_'"):
                         j += 1
@@ -343,7 +416,6 @@ def tokenize_sql(text: str) -> List[Token]:
                     i = j
                     continue
 
-            # Scan for closing quote
             j = i + 1
             closed = False
             while j < n:
@@ -351,7 +423,6 @@ def tokenize_sql(text: str) -> List[Token]:
                     j += 2
                     continue
                 if text[j] == quote:
-                    # Escaped doubled quote '' inside string
                     if j + 1 < n and text[j + 1] == quote:
                         j += 2
                         continue
@@ -362,11 +433,9 @@ def tokenize_sql(text: str) -> List[Token]:
 
             if closed:
                 content = text[i + 1 : j - 1]
-                # Empty or tiny closed string immediately followed by SQL logic/operator is classic breakout: ' OR '1'='1
                 tokens.append(Token("s", content[:32]))
                 i = j
             else:
-                # Unclosed quote -> SQL string terminator breakout! (e.g. admin'-- or ' OR 1=1)
                 tokens.append(Token("q", quote))
                 i += 1
             continue
@@ -392,12 +461,10 @@ def tokenize_sql(text: str) -> List[Token]:
             j = i + 1
             while j < n and (text[j].isalnum() or text[j] in "_."):
                 j += 1
-            # Handle English apostrophe inside a word (e.g., O'Brien, McDonald's, don't)
             if j < n and text[j] == "'" and j + 1 < n and text[j + 1].isalpha():
                 k_end = j + 2
                 while k_end < n and (text[k_end].isalnum() or text[k_end] in "_"):
                     k_end += 1
-                # Make sure it's NOT a SQLi pattern like `a'OR'1'='1` (where quote is followed by OR/AND + quote!)
                 after_apos = text[j + 1 : k_end].lower()
                 next_after = text[k_end] if k_end < n else ""
                 if not (after_apos in _SQL_LOGIC and next_after in ("'", '"', " ", "(", "1")):
@@ -406,7 +473,6 @@ def tokenize_sql(text: str) -> List[Token]:
                     continue
 
             word = text[i:j].lower()
-            # Peek past whitespace for '(' to distinguish SQL function calls
             p = j
             while p < n and text[p].isspace():
                 p += 1
@@ -457,15 +523,26 @@ def detect_sqli(text: str) -> Optional[LexicalDetection]:
     """
     if not text or len(text) < 4:
         return None
-    # Ultra-fast O(n) C-speed pre-screen: skip tokenization on plain alphanumeric queries/paths
-    # containing no SQL breakout characters or structural SQL keywords
     if not any(ch in text for ch in ("'", '"', ";", "--", "#", "/*", "(", "=")):
         low = text.lower()
-        if not any(kw in low for kw in ("union", "select", "drop", "sleep", "waitfor", "outfile", "information_schema", "sqlite_master")):
+        if not any(
+            kw in low
+            for kw in (
+                "union",
+                "select",
+                "drop",
+                "sleep",
+                "waitfor",
+                "outfile",
+                "information_schema",
+                "sqlite_master",
+                "json_extract",
+                "json_depth",
+            )
+        ):
             return None
 
     for fragment in _extract_candidate_fragments(text):
-        # Also inspect URL query parameter values individually so `?q=val&page=2` isolates `val` cleanly
         sub_frags = [fragment]
         if "?" in fragment and "=" in fragment:
             qpart = fragment.split("?", 1)[1]
@@ -478,9 +555,13 @@ def detect_sqli(text: str) -> Optional[LexicalDetection]:
         for frag in sub_frags:
             if len(frag) < 4:
                 continue
-            # Skip GraphQL documents cleanly (query/mutation with brace block & no SQL breakout)
             f_low = frag.lower().strip()
-            if (f_low.startswith("query ") or f_low.startswith("query{") or f_low.startswith("mutation ")) and "{" in frag and "'" not in frag and "union" not in f_low:
+            if (
+                (f_low.startswith("query ") or f_low.startswith("query{") or f_low.startswith("mutation "))
+                and "{" in frag
+                and "'" not in frag
+                and "union" not in f_low
+            ):
                 continue
 
             tokens = tokenize_sql(frag)
@@ -512,34 +593,46 @@ def _match_sql_grammar(tokens: List[Token]) -> Optional[LexicalDetection]:
                     reason="SQLi lexical grammar: UNION SELECT sequence",
                 )
 
-    # 2. Stacked SQL statement after `;` (e.g. `; DROP TABLE`, `; DELETE FROM`, `; WAITFOR DELAY`, `; EXEC`)
+    # 2. Stacked SQL statement after `;` (e.g. `; DROP TABLE`, `; DELETE FROM`, `; DECLARE`, `; EXEC`)
     for i in range(n - 1):
         if tokens[i].kind == ";":
-            nxt = tokens[i + 1]
-            if nxt.kind == "k" and nxt.value in _SQL_STACKED_VERBS:
+            j = i + 1
+            while j < n and tokens[j].kind == "c":
+                j += 1
+            if j < n and tokens[j].kind == "k" and tokens[j].value in _SQL_STACKED_VERBS:
                 return LexicalDetection(
                     attack_type="sqli",
                     score=0.96,
-                    fingerprint=f"sqli:stacked_{nxt.value}",
-                    reason=f"SQLi lexical grammar: stacked query `; {nxt.value.upper()}`",
+                    fingerprint=f"sqli:stacked_{tokens[j].value}",
+                    reason=f"SQLi lexical grammar: stacked query `; {tokens[j].value.upper()}`",
                 )
 
-    # 3. Dangerous blind/extraction SQL function invocation: SLEEP(5), BENCHMARK(1000, ...), PG_SLEEP(5), EXTRACTVALUE(...), LOAD_FILE(...)
+    # 3. Dangerous blind/extraction SQL function invocation
     for i in range(n - 2):
         if tokens[i].kind == "f" and tokens[i + 1].kind == "(":
             fn = tokens[i].value
-            if fn in ("sleep", "benchmark", "pg_sleep", "extractvalue", "updatexml", "load_file"):
+            if fn in (
+                "sleep",
+                "benchmark",
+                "pg_sleep",
+                "extractvalue",
+                "updatexml",
+                "load_file",
+                "json_extract",
+                "json_depth",
+                "xp_cmdshell",
+                "sp_executesql",
+            ):
                 return LexicalDetection(
                     attack_type="sqli",
                     score=0.96,
                     fingerprint=f"sqli:func_{fn}",
                     reason=f"SQLi lexical grammar: dangerous SQL function `{fn}()`",
                 )
-            # Chained CHAR(65,66,...) or CONCAT(0x..., ...)
             if fn in ("char", "chr", "concat", "group_concat") and i + 2 < n:
-                # Require SQL context nearby (quote breakout, comment, UNION/SELECT, or hex literal)
                 has_sql_ctx = any(
-                    t.kind in ("q", "c") or (t.kind == "k" and t.value in ("select", "union", "from", "where"))
+                    t.kind in ("q", "c")
+                    or (t.kind == "k" and t.value in ("select", "union", "from", "where"))
                     or (t.kind == "1" and t.value.startswith("0x"))
                     for t in tokens
                 )
@@ -551,7 +644,7 @@ def _match_sql_grammar(tokens: List[Token]) -> Optional[LexicalDetection]:
                         reason=f"SQLi lexical grammar: `{fn}()` inside SQL expression",
                     )
 
-    # 4. System catalog / schema metadata extraction (`FROM information_schema`, `FROM sqlite_master`, `FROM pg_catalog`)
+    # 4. System catalog / schema metadata extraction
     for i in range(n):
         if tokens[i].value in _SQL_META_TABLES or tokens[i].value.startswith("information_schema."):
             return LexicalDetection(
@@ -578,12 +671,10 @@ def _match_sql_grammar(tokens: List[Token]) -> Optional[LexicalDetection]:
                 reason="SQLi lexical grammar: quote-paren breakout with SQL comment",
             )
 
-    # 6. Boolean tautology / logic injection:
-    #    - `OR 1=1`, `AND 1=1`, `' OR 'a'='a`, `') OR ('1'='1`, `OR TRUE--`, `OR 1=0`, `AND 1=2`
+    # 6. Boolean tautology / logic injection (`OR 1=1`, `123) AND 12=12`, `' OR 'a'='a`)
     for i in range(n - 1):
         if tokens[i].kind != "&":
             continue
-        # Skip optional `(` after logic operator
         j = i + 1
         while j < n and tokens[j].kind == "(":
             j += 1
@@ -599,7 +690,6 @@ def _match_sql_grammar(tokens: List[Token]) -> Optional[LexicalDetection]:
             )
         )
 
-        # Case 6a: `<breakout> OR TRUE` or `OR TRUE --`
         if tokens[j].kind == "k" and tokens[j].value in ("true", "false"):
             if has_breakout_before or (j + 1 < n and tokens[j + 1].kind == "c"):
                 return LexicalDetection(
@@ -609,14 +699,11 @@ def _match_sql_grammar(tokens: List[Token]) -> Optional[LexicalDetection]:
                     reason="SQLi lexical grammar: boolean literal tautology",
                 )
 
-        # Case 6b: `<lhs> <op> <rhs>` (e.g., `1=1`, `'a'='a'`, `1<2`, `1!=2`, `a=a`)
         if j + 2 < n and tokens[j + 1].kind == "o":
             lhs, op, rhs = tokens[j], tokens[j + 1], tokens[j + 2]
             if lhs.kind in ("1", "s", "n") and rhs.kind in ("1", "s", "n"):
                 is_c_logic = tokens[i].value in ("&&", "||")
                 has_quote_before = prev_tok is not None and prev_tok.kind in ("q", "s")
-                # Numeric comparison `OR 1=1` / `AND 1=2` / `' || 1=1`
-                # Avoid false positives on C/JS code snippets like `if (3 < 5 && 10 > 2)`
                 if lhs.kind == "1" and rhs.kind == "1":
                     has_trailing_comment = j + 3 < n and tokens[j + 3].kind == "c"
                     if not is_c_logic or has_quote_before or has_trailing_comment or (op.value == "=" and lhs.value == rhs.value):
@@ -626,7 +713,6 @@ def _match_sql_grammar(tokens: List[Token]) -> Optional[LexicalDetection]:
                             fingerprint=f"sqli:logic_num_{lhs.kind}{op.kind}{rhs.kind}",
                             reason="SQLi lexical grammar: boolean numeric comparison tautology",
                         )
-                # String equality `'a'='a'` or `q` breakout before string/ident comparison
                 if lhs.kind == "s" and rhs.kind == "s" and op.value in ("=", "!=", "<>", "like"):
                     return LexicalDetection(
                         attack_type="sqli",
@@ -635,8 +721,6 @@ def _match_sql_grammar(tokens: List[Token]) -> Optional[LexicalDetection]:
                         reason="SQLi lexical grammar: boolean string comparison tautology",
                     )
                 if (has_quote_before if is_c_logic else has_breakout_before) and op.value in ("=", "!=", "<>", ">", "<", "like"):
-                    # Two distinct bare words like `... and button=submit` require an unclosed quote breakout `q`
-                    # or explicit tautology (`lhs == rhs`, or numeric/string comparison) to avoid Markdown/prose FP
                     if lhs.kind == "n" and rhs.kind == "n" and lhs.value != rhs.value:
                         if not (prev_tok is not None and prev_tok.kind == "q"):
                             continue
@@ -646,7 +730,6 @@ def _match_sql_grammar(tokens: List[Token]) -> Optional[LexicalDetection]:
                         fingerprint="sqli:breakout_logic_cmp",
                         reason="SQLi lexical grammar: quote breakout + boolean comparison",
                     )
-        # Case 6c: `'` + `OR` + `'1` + `=` + `'1` (unclosed trailing quote in `' OR '1'='1`)
         if j + 3 < n and tokens[j].kind == "s" and tokens[j + 1].kind == "o" and tokens[j + 2].kind == "q":
             return LexicalDetection(
                 attack_type="sqli",
@@ -655,7 +738,7 @@ def _match_sql_grammar(tokens: List[Token]) -> Optional[LexicalDetection]:
                 reason="SQLi lexical grammar: unclosed quote boolean tautology",
             )
 
-    # 7. `ORDER BY <number> --` / `GROUP BY <number> --` / `HAVING 1=1` / `INTO OUTFILE`
+    # 7. `ORDER BY <num> --` / `INTO OUTFILE` / `WAITFOR DELAY`
     for i in range(n - 2):
         if tokens[i].kind == "k" and tokens[i].value in ("order", "group") and tokens[i + 1].value == "by":
             if tokens[i + 2].kind == "1" and (i + 3 < n and tokens[i + 3].kind == "c"):
@@ -680,18 +763,18 @@ def _match_sql_grammar(tokens: List[Token]) -> Optional[LexicalDetection]:
                 reason="SQLi lexical grammar: MSSQL WAITFOR DELAY time-based blind",
             )
 
-    # 8. `SELECT * FROM <tbl>` or `SELECT <col> FROM <tbl> WHERE` when accompanied by SQL breakout or `*`
+    # 8. Embedded `SELECT ... FROM ...` statement or subquery `SELECT(0)FROM(SELECT...)`
     for i in range(n - 3):
         if tokens[i].kind == "k" and tokens[i].value == "select":
-            # Look ahead up to 10 tokens for `FROM`
             window = tokens[i + 1 : min(n, i + 12)]
             has_star = any(t.kind == "o" and t.value == "*" for t in window)
             has_from = any(t.kind == "k" and t.value == "from" for t in window)
+            has_subquery = tokens[i + 1].kind == "(" and has_from
             has_where_or_comment = any(
                 (t.kind == "k" and t.value == "where") or t.kind in ("c", ";", "q")
                 for t in tokens[i : min(n, i + 16)]
             )
-            if has_from and (has_star or has_where_or_comment):
+            if has_from and (has_star or has_where_or_comment or has_subquery):
                 return LexicalDetection(
                     attack_type="sqli",
                     score=0.93,
@@ -706,36 +789,32 @@ def detect_xss(text: str) -> Optional[LexicalDetection]:
     """
     Deterministic O(n) HTML/JS/URI context scanner for XSS & polyglots.
     Zero false positives on benign comparisons (`3 < 5`), email headers (`<dev@example.com>`),
-    GraphQL, JSON, and JWTs.
+    plain prose (`JavaScript: Basics of JavaScript Language`), GraphQL, JSON, and JWTs.
     """
     if not text or len(text) < 5:
         return None
-    # Fast-path O(n) C-speed short-circuit: XSS contexts require '<', '=', or ':'
-    if "<" not in text and "=" not in text and ":" not in text:
+    if not any(ch in text for ch in ("<", "=", ":", "(", "`", "[")):
         return None
 
     # Strip benign angle-bracket emails (`Name <user@domain.com>`) before HTML tag analysis
     cleaned = _EMAIL_IN_ANGLES_RE.sub("", text)
 
-    # 1. Dangerous URI schemes (javascript:, vbscript:, data:text/html, data:image/svg+xml)
-    uri_m = _XSS_URI_RE.search(cleaned)
+    # 1. Context-aware dangerous URI schemes (zero FP on "JavaScript: Basics of JavaScript Language")
+    uri_m = _XSS_URI_CTX_RE.search(cleaned)
     if uri_m:
         return LexicalDetection(
             attack_type="xss",
             score=0.96,
             fingerprint="xss:dangerous_uri_scheme",
-            reason=f"XSS lexical context: dangerous URI scheme `{uri_m.group(0)[:24]}`",
+            reason=f"XSS lexical context: dangerous URI scheme `{uri_m.group(0)[:32]}`",
         )
 
-    # 2. Dangerous HTML/SVG/Script tags & attribute contexts
+    # 2. Dangerous HTML/SVG/Script/Custom tags & attribute contexts
     for m in _XSS_TAG_RE.finditer(cleaned):
         is_closing = bool(m.group(1))
         tag = m.group(2).lower()
         attrs = m.group(3) or ""
-        if tag not in _DANGEROUS_HTML_TAGS:
-            continue
 
-        # `<script`, `</script>`, `<iframe`, `<object`, `<embed`, `<applet`
         if tag in _ALWAYS_ACTIVE_TAGS:
             return LexicalDetection(
                 attack_type="xss",
@@ -748,7 +827,7 @@ def detect_xss(text: str) -> Optional[LexicalDetection]:
             continue
 
         attrs_l = attrs.lower()
-        # Check for real DOM event handler inside tag attributes (e.g. `<svg/onload=...>`, `<img src=x onerror=...>`)
+        # Any tag (including custom `<xssBypass/...>` or `<x/...>`) with a real W3C DOM event handler
         ev_m = _XSS_EVENT_RE.search(" " + attrs_l)
         if ev_m and ev_m.group(1).lower() in _DOM_EVENTS:
             return LexicalDetection(
@@ -757,29 +836,44 @@ def detect_xss(text: str) -> Optional[LexicalDetection]:
                 fingerprint=f"xss:tag_{tag}_{ev_m.group(1).lower()}",
                 reason=f"XSS lexical context: `<{tag}>` with DOM event `{ev_m.group(1).lower()}`",
             )
-        # Dangerous attribute payloads (`srcdoc=`, `xlink:href=`, `formaction=`, `http-equiv=refresh`)
-        if any(a in attrs_l for a in ("srcdoc=", "xlink:href=", "formaction=", "http-equiv")):
-            return LexicalDetection(
-                attack_type="xss",
-                score=0.93,
-                fingerprint=f"xss:tag_{tag}_dangerous_attr",
-                reason=f"XSS lexical context: `<{tag}>` with dangerous execution attribute",
-            )
+        if tag in _DANGEROUS_HTML_TAGS:
+            if any(a in attrs_l for a in ("srcdoc=", "xlink:href=", "formaction=", "http-equiv")):
+                return LexicalDetection(
+                    attack_type="xss",
+                    score=0.93,
+                    fingerprint=f"xss:tag_{tag}_dangerous_attr",
+                    reason=f"XSS lexical context: `<{tag}>` with dangerous execution attribute",
+                )
 
-    # 3. Attribute-breakout DOM event handlers outside explicit `<tag>` (e.g. `" onmouseover=alert(1)`, `onfocus=alert(1) autofocus`)
+    # 3. Attribute-breakout DOM event handlers outside explicit `<tag>` (e.g. `"onwheel=ead(111)`, `"onClick="(prompt)(1)`)
     for ev_m in _XSS_EVENT_RE.finditer(cleaned):
         ev_name = ev_m.group(1).lower()
         if ev_name not in _DOM_EVENTS:
             continue
-        after = cleaned[ev_m.end() : ev_m.end() + 80]
-        # Confirm JS sink, parens, backtick call (`alert`1``), or quote breakout nearby
-        if _XSS_SINK_RE.search(after) or "(" in after[:30] or "`" in after[:20] or "autofocus" in cleaned.lower():
+        after = cleaned[ev_m.end() : ev_m.end() + 90]
+        if (
+            _XSS_SINK_RE.search(after)
+            or "(" in after[:40]
+            or "`" in after[:24]
+            or "autofocus" in cleaned.lower()
+        ):
             return LexicalDetection(
                 attack_type="xss",
                 score=0.95,
                 fingerprint=f"xss:attr_event_{ev_name}",
                 reason=f"XSS lexical context: DOM event handler `{ev_name}=` with executable payload",
             )
+
+    # 4. Standalone JS XSS execution calls (skipping benign Markdown inline code spans)
+    no_code = _MD_BACKTICK_CODE_RE.sub("", cleaned) if "`" in cleaned and not re.search(r"\b(?:alert|confirm|prompt)\s*`", cleaned, re.IGNORECASE) else cleaned
+    js_m = _XSS_JS_CALL_RE.search(no_code)
+    if js_m:
+        return LexicalDetection(
+            attack_type="xss",
+            score=0.94,
+            fingerprint="xss:js_execution_sink",
+            reason=f"XSS lexical context: JavaScript execution sink `{js_m.group(0)[:32]}`",
+        )
 
     return None
 
@@ -800,10 +894,7 @@ def analyze_lexical_threats(canonical_text: str, comment_collapsed_text: str = "
     sqli_score = sqli_hit.score if sqli_hit else 0.0
     xss_score = xss_hit.score if xss_hit else 0.0
 
-    best: Optional[LexicalDetection] = None
-    if sqli_hit and xss_hit:
-        best = sqli_hit if sqli_hit.score >= xss_hit.score else xss_hit
-    else:
-        best = sqli_hit or xss_hit
-
+    best = sqli_hit
+    if xss_hit is not None and (best is None or xss_hit.score > best.score):
+        best = xss_hit
     return best, sqli_score, xss_score

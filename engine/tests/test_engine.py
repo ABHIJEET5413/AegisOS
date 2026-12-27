@@ -328,7 +328,7 @@ def test_webhook_driver_hmac_signature():
 
 
 def test_v3_canonicalizer_tokenizer_and_26_owasp_rules():
-    assert len(BUILTIN_RULES) >= 25
+    assert len(BUILTIN_RULES) >= 35
     for rule in BUILTIN_RULES:
         safe, reason = is_redos_safe(rule["pattern"])
         assert safe, f"Rule {rule['id']} failed ReDoS verification: {reason}"
@@ -348,7 +348,7 @@ def test_v3_canonicalizer_tokenizer_and_26_owasp_rules():
     c3 = canonicalize(r"&#x3c;script&#x3e;\u0061lert(1)&#x3c;/script&#x3e;")
     assert "<script>alert(1)</script>" in c3.canonical
 
-    # Full OWASP v3.0 evasion suite
+    # Full OWASP v4.0 evasion suite (including LDAP, Mail, SSI, NoSQL JS, Freemarker, Base64, Overlong UTF-8, UTF-7)
     rules = HeuristicRuleEngine()
     evasion_cases = [
         ("GET", "/api/v1/items", "q=%2527%2520OR%25201%253D1--", ""),
@@ -360,6 +360,7 @@ def test_v3_canonicalizer_tokenizer_and_26_owasp_rules():
         ("POST", "/api/v1/settings", "", '{"__proto__":{"admin":true}}'),
         ("POST", "/api/v1/settings", "", '{"constructor":{"prototype":{"admin":true}}}'),
         ("GET", "/api/v1/redirect", "next=/ok%0d%0aSet-Cookie:%20pwn=1", ""),
+        ("GET", "/api/v1/redirect", "next=/ok%e5%98%8dSet-cookie%3acrlf%3dinjection", ""),
         ("GET", "/api/v1/fetch", "url=http://[::ffff:169.254.169.254]/latest/meta-data/", ""),
         ("GET", "/api/v1/fetch", "url=http://2852039166/latest/meta-data/", ""),
         ("GET", "/api/v1/fetch", "url=http://0xa9fea9fe/latest/meta-data/", ""),
@@ -367,15 +368,24 @@ def test_v3_canonicalizer_tokenizer_and_26_owasp_rules():
         ("POST", "/api/v1/submit", "class.module.classLoader.resources.context.parent=1", ""),
         ("POST", "/api/v1/import", "", "!!python/object/apply:os.system ['id']"),
         ("GET", "/api/v1/ping", "host=8.8.8.8;cat${IFS}/etc/passwd", ""),
+        ("GET", "/api/v1/ldap", "f=(&(uid=admin)(!(&(1=0)(userPassword=q))))", ""),
+        ("GET", "/api/v1/mail", "to=a@b.com%0d%0aRCPT%20TO:%20evil@example.com%0a", ""),
+        ("GET", "/api/v1/page", 'q=<!--#exec cmd="ls" -->', ""),
+        ("POST", "/api/v1/nosql", "", "db.injection.insert({success:1});"),
+        ("GET", "/api/v1/tpl", 'q=<#assign ex = "freemarker.template.utility.Execute"?new()>${ ex("id")}', ""),
+        ("GET", "/%C0%AE%C0%AE%C0%AF%C0%AE%C0%AE%C0%AFetc%C0%AFpasswd", "", ""),
+        ("GET", "/api/v1/items", "q=PGJvZHkgb25sb2FkPWFsZXJ0KCd0ZXN0MScpPg==", ""),
+        ("POST", "/api/v1/xml", "", '<?xml version="1.0" encoding="UTF-7"?>+ADwAIQ-DOCTYPE foo+AFs-+ADwAIQ-ENTITY xxe SYSTEM +ACI-http://x+ACI-+AD4AXQA+'),
     ]
     for m, p, q, b in evasion_cases:
-        assert rules.evaluate(m, p, q, b) is not None, f"Missed v3 evasion: {m} {p}?{q} {b}"
+        assert rules.evaluate(m, p, q, b) is not None, f"Missed v4 evasion: {m} {p}?{q} {b}"
 
     # 0% FP on hard benign corpus across BOTH HeuristicRuleEngine and standalone SQLi/XSS tokenizers
     hard_benign = [
         ("GET", "/api/v1/users", "search=O'Brien", ""),
         ("POST", "/api/v1/stores", "", '{"name":"McDonald\'s","note":"don\'t forget"}'),
         ("GET", "/api/v1/help", "q=select+the+best+option+from+the+list", ""),
+        ("GET", "/api/v1/docs", "q=JavaScript:+Basics+of+JavaScript+Language", ""),
         ("POST", "/graphql", "", '{"query":"query GetUser($id: ID!) { user(id: $id) { id name } }"}'),
         ("POST", "/api/v1/calc", "", '{"expr":"if (3 < 5 && 10 > 2) return true;"}'),
         ("POST", "/api/v1/mail", "", '{"from":"Alice O\'Brien <alice@example.com>"}'),
@@ -394,8 +404,8 @@ def test_v31_postgres_pool_pure_18_feature_ml_and_compiled_forest(monkeypatch):
     import analyzer.ml_detector as ml_mod
     from analyzer import prepare_request
 
-    # Verify 100% pure 18-feature schema (zero heuristic regex/tokenizer leakage!)
-    assert len(FEATURE_NAMES) == 18
+    # Verify 100% pure 22-feature schema (zero heuristic regex/tokenizer leakage!)
+    assert len(FEATURE_NAMES) == 22
     assert not hasattr(ml_mod, "SQL_TOKEN_RE")
     assert not hasattr(ml_mod, "XSS_SHELL_RE")
     assert "sqli_tokenizer_score" not in FEATURE_NAMES
@@ -410,10 +420,15 @@ def test_v31_postgres_pool_pure_18_feature_ml_and_compiled_forest(monkeypatch):
         '{"q":"%2527%2520OR%25201%253D1--"}',
         content_length=105000,
         route_stats=route_stats,
+        known_route_methods={"GET:/api/v1/items/{id}"},
+        client_rpm=180.0,
+        rpm_stats={"mean": 12.0, "std": 6.0},
     )
-    assert len(v_normal) == 18
+    assert len(v_normal) == 22
     assert v_padded[15] > v_normal[15]  # per_route_length_zscore spikes on padded anomaly!
     assert v_padded[11] >= 2.0  # encoding_layers_decoded catches double encoding!
+    assert v_padded[20] > 5.0  # route_method_novelty surprisal spikes on unseen POST on GET-only route!
+    assert v_padded[21] > 10.0  # client_burst_zscore spikes on high-RPM burst!
 
     # Verify bit-exact equivalence between _CompiledIsolationForest and sklearn pipeline
     with tempfile.TemporaryDirectory() as tmp:

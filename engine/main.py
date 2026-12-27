@@ -211,7 +211,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
 
     app = FastAPI(
         title="AegisOS Autonomous MAPE-K Engine",
-        version="3.1.0",
+        version="4.0.0",
         description="Production Multi-Service Autonomous Cyber-Immune & Self-Healing Control Plane",
         lifespan=lifespan,
     )
@@ -269,13 +269,20 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         return auth.issue_admin_jwt(subject="war-room-admin")
 
     # ---- SDK Scoped Data & Control Endpoints ----
-    @app.post("/api/v1/inspect", response_model=InspectResponse, dependencies=[Depends(auth.require_sdk)])
-    async def inspect_request(req: InspectRequest) -> InspectResponse:
-        return await planner.inspect_request(req)
+    @app.post("/api/v1/inspect", dependencies=[Depends(auth.require_sdk)])
+    async def inspect_request(req: InspectRequest) -> Response:
+        verdict = await planner.inspect_request(req)
+        return Response(content=verdict.model_dump_json(), media_type="application/json")
 
     @app.post("/api/v1/telemetry", dependencies=[Depends(auth.require_sdk)])
-    async def ingest_telemetry(batch: TelemetryBatchIn) -> Dict[str, Any]:
-        return await planner.process_telemetry_batch(batch)
+    async def ingest_telemetry(request: Request) -> Dict[str, Any]:
+        try:
+            payload = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid JSON payload: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=422, detail="Telemetry payload must be a JSON object")
+        return await planner.process_telemetry_batch_raw(payload)
 
     @app.post("/api/v1/db/telemetry", dependencies=[Depends(auth.require_sdk)])
     async def ingest_db_telemetry(batch: DbTelemetryBatchIn) -> Dict[str, Any]:

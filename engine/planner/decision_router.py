@@ -372,6 +372,7 @@ class DecisionPlanner:
             user_agent=req.user_agent,
             header_count=req.header_count,
             content_length=req.content_length,
+            headers_preview=req.headers_preview,
         )
 
         # 5. Layer 1: Linear-time OWASP Heuristic + O(n) SQLi/XSS Tokenizer + Active Adaptive Rules + Header Inspection
@@ -590,14 +591,19 @@ class DecisionPlanner:
     # VECTORIZED ASYNC TELEMETRY BATCH INGESTION & LEARNING AUTO-TRAIN
     # =========================================================================
     async def process_telemetry_batch(self, batch: TelemetryBatchIn) -> Dict[str, Any]:
-        svc_name = batch.service_name or "default"
+        return await self.process_telemetry_batch_raw(batch.model_dump())
+
+    async def process_telemetry_batch_raw(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        svc_name = str(payload.get("service_name") or "default")
+        replica_id = str(payload.get("replica_id") or "replica-1")
         svc_cfg = self.config.get_or_create_service(svc_name)
 
-        if batch.host_metrics:
-            m = batch.host_metrics.model_dump()
-            self.monitor.record_host_metrics(svc_name, batch.replica_id, m)
-            self.orchestrator.register_heartbeat_replica(svc_name, batch.replica_id, m)
+        host_metrics = payload.get("host_metrics")
+        if isinstance(host_metrics, dict) and host_metrics:
+            self.monitor.record_host_metrics(svc_name, replica_id, host_metrics)
+            self.orchestrator.register_heartbeat_replica(svc_name, replica_id, host_metrics)
 
+        raw_events = payload.get("events") or []
         events_dicts: List[Dict[str, Any]] = []
         normal_batch_indices: List[int] = []
         normal_batch_items: List[Dict[str, Any]] = []
@@ -605,35 +611,39 @@ class DecisionPlanner:
         decision_tally: Dict[str, int] = defaultdict(int)
         now_ts = time.time()
 
-        for ev in batch.events:
+        for ev in raw_events:
+            if not isinstance(ev, dict):
+                continue
+            dec = str(ev.get("decision") or "NORMAL")
+            status_code = int(ev.get("status_code") or 200)
+            ml_score_in = float(ev.get("ml_score") or 0.0)
             d = {
                 "service_name": svc_name,
-                "client_ip": ev.client_ip,
-                "session_id": ev.session_id,
-                "method": ev.method,
-                "path": ev.path,
-                "query_string": ev.query_string,
-                "body_preview": ev.body_preview,
-                "user_agent": ev.user_agent,
-                "header_count": ev.header_count,
-                "content_length": ev.content_length,
-                "status_code": ev.status_code,
-                "latency_ms": ev.latency_ms,
-                "decision": ev.decision,
-                "reason": ev.reason,
-                "rule_id": ev.rule_id,
-                "threat_score": ev.threat_score,
-                "ml_score": ev.ml_score,
-                "response_shape": ev.response_shape,
-                "replica_id": ev.replica_id or batch.replica_id,
-                "timestamp": ev.timestamp or now_ts,
+                "client_ip": str(ev.get("client_ip") or "127.0.0.1"),
+                "session_id": str(ev.get("session_id") or ""),
+                "method": str(ev.get("method") or "GET"),
+                "path": str(ev.get("path") or "/"),
+                "query_string": str(ev.get("query_string") or ""),
+                "body_preview": str(ev.get("body_preview") or ""),
+                "user_agent": str(ev.get("user_agent") or ""),
+                "header_count": int(ev.get("header_count") or 6),
+                "content_length": int(ev.get("content_length") or 0),
+                "status_code": status_code,
+                "latency_ms": float(ev.get("latency_ms") or 0.0),
+                "decision": dec,
+                "reason": str(ev.get("reason") or ""),
+                "rule_id": str(ev.get("rule_id") or "") if ev.get("rule_id") is not None else "",
+                "threat_score": float(ev.get("threat_score") or 0.0),
+                "ml_score": ml_score_in,
+                "response_shape": ev.get("response_shape"),
+                "replica_id": str(ev.get("replica_id") or replica_id),
+                "timestamp": float(ev.get("timestamp") or now_ts),
             }
             norm_path = self.monitor.record_request(d)
             d["normalized_path"] = norm_path
-            dec = d["decision"]
             decision_tally[dec] += 1
 
-            if d["response_shape"] and dec == "NORMAL" and 200 <= int(d["status_code"]) < 300:
+            if d["response_shape"] and dec == "NORMAL" and 200 <= status_code < 300:
                 learned_shapes.append(
                     {
                         "service_name": svc_name,
@@ -643,7 +653,7 @@ class DecisionPlanner:
                     }
                 )
 
-            if dec == "NORMAL" and float(d["ml_score"] or 0.0) == 0.0:
+            if dec == "NORMAL" and ml_score_in == 0.0:
                 normal_batch_indices.append(len(events_dicts))
                 normal_batch_items.append(
                     {
@@ -652,9 +662,9 @@ class DecisionPlanner:
                         "normalized_path": norm_path,
                         "query_string": d["query_string"],
                         "body_preview": d["body_preview"],
-                        "status_code": d["status_code"],
-                        "header_count": d["header_count"] or 6,
-                        "content_length": d["content_length"] or 0,
+                        "status_code": status_code,
+                        "header_count": d["header_count"],
+                        "content_length": d["content_length"],
                         "client_rpm": self.monitor.get_client_rpm(svc_name, d["client_ip"]),
                         "client_error_ratio": self.monitor.get_client_error_ratio(svc_name, d["client_ip"]),
                     }
@@ -667,36 +677,62 @@ class DecisionPlanner:
             if dec_name == "CACHED":
                 self.metrics.cache_hits_total.labels(service=svc_name).inc(cnt)
 
-        # Single vectorized off-loop IsolationForest pass for entire batch!
-        if normal_batch_items:
-            t_ml = time.perf_counter()
-            scored_list, ml_mode, ready_to_train = await asyncio.to_thread(
-                self.ml_manager.score_batch,
-                svc_name,
-                normal_batch_items,
-                svc_cfg.security.ml_anomaly_threshold,
-                svc_cfg.security.min_baseline_samples,
-                svc_cfg.security.ml_mode,
-            )
-            self.metrics.ml_inference_seconds.labels(service=svc_name, mode=ml_mode).observe(time.perf_counter() - t_ml)
+        # Single combined off-loop worker hop: vectorized IsolationForest scoring + batched SQLite/PG insert!
+        def _score_and_persist() -> Tuple[List[Tuple[float, bool]], str, bool, float]:
+            scored: List[Tuple[float, bool]] = []
+            mode_out = "learning"
+            ready_out = False
+            ml_elapsed = 0.0
+            if normal_batch_items:
+                t_ml = time.perf_counter()
+                scored, mode_out, ready_out = self.ml_manager.score_batch(
+                    svc_name,
+                    normal_batch_items,
+                    svc_cfg.security.ml_anomaly_threshold,
+                    svc_cfg.security.min_baseline_samples,
+                    svc_cfg.security.ml_mode,
+                )
+                ml_elapsed = time.perf_counter() - t_ml
+                for idx_pos, (sc, _) in zip(normal_batch_indices, scored):
+                    events_dicts[idx_pos]["ml_score"] = sc
+            if events_dicts:
+                self.knowledge.insert_traffic_events(events_dicts)
+            return scored, mode_out, ready_out, ml_elapsed
 
-            for idx_pos, (score, is_anom) in zip(normal_batch_indices, scored_list):
-                ev_d = events_dicts[idx_pos]
-                ev_d["ml_score"] = score
-                if is_anom and ml_mode == "active":
-                    await self._trap_attacker(
-                        service_name=svc_name,
-                        client_ip=ev_d["client_ip"],
-                        session_id=ev_d.get("session_id", ""),
-                        reason=f"Async vectorized IsolationForest anomaly (score={score:.2f})",
-                        threat_score=score,
-                        attack_type="ml_anomaly",
-                        ttl_sec=svc_cfg.security.trap_ttl_sec,
-                    )
+        if normal_batch_items or events_dicts:
+            scored_list, ml_mode, ready_to_train, ml_elapsed = await asyncio.to_thread(_score_and_persist)
+            if normal_batch_items:
+                self.metrics.ml_inference_seconds.labels(service=svc_name, mode=ml_mode).observe(ml_elapsed)
+                for idx_pos, (score, is_anom) in zip(normal_batch_indices, scored_list):
+                    if is_anom and ml_mode == "active":
+                        ev_d = events_dicts[idx_pos]
+                        ip = ev_d["client_ip"]
+                        if self._get_trapped_fast(svc_name, ip) is None:
+                            now = time.time()
+                            self._trapped_cache[svc_name][ip] = {
+                                "service_name": svc_name,
+                                "client_ip": ip,
+                                "reason": f"Async vectorized IsolationForest anomaly (score={score:.2f})",
+                                "threat_score": score,
+                                "attack_type": "ml_anomaly",
+                                "trapped_at": now,
+                                "expires_at": now + svc_cfg.security.trap_ttl_sec,
+                                "active": True,
+                            }
+                            asyncio.create_task(
+                                self._trap_attacker(
+                                    service_name=svc_name,
+                                    client_ip=ip,
+                                    session_id=ev_d.get("session_id", ""),
+                                    reason=f"Async vectorized IsolationForest anomaly (score={score:.2f})",
+                                    threat_score=score,
+                                    attack_type="ml_anomaly",
+                                    ttl_sec=svc_cfg.security.trap_ttl_sec,
+                                )
+                            )
 
-            # Auto-train per-service baseline model once min_baseline_samples is collected!
-            if ready_to_train and svc_name not in self._training_in_flight:
-                asyncio.create_task(self._auto_train_service_model(svc_name, svc_cfg))
+                if ready_to_train and svc_name not in self._training_in_flight:
+                    asyncio.create_task(self._auto_train_service_model(svc_name, svc_cfg))
 
         # Check async brute-force failures
         for d in events_dicts:
@@ -715,24 +751,25 @@ class DecisionPlanner:
                         ttl_sec=svc_cfg.security.trap_ttl_sec,
                     )
 
-        if events_dicts:
-            await asyncio.to_thread(self.knowledge.insert_traffic_events, events_dicts)
-            if self.dashboard_hub.count > 0:
-                for d in events_dicts[-15:]:
-                    await self.dashboard_hub.broadcast({"type": "TRAFFIC_EVENT", "event": d})
+        if events_dicts and self.dashboard_hub.count > 0:
+            for d in events_dicts[-15:]:
+                await self.dashboard_hub.broadcast({"type": "TRAFFIC_EVENT", "event": d})
 
         # Passively forward learned normal response shapes to Dynamic Shadow Honeypot
         if learned_shapes:
             asyncio.create_task(self._push_honeypot_shapes(learned_shapes[:5]))
 
         # Immediate Pillar 3 Self-Healing on SDK crash report
-        if batch.crash_report and self.orchestrator.get_replica(svc_name, batch.replica_id):
+        crash_report = payload.get("crash_report")
+        if isinstance(crash_report, dict) and crash_report and self.orchestrator.get_replica(svc_name, replica_id):
+            msg = str(crash_report.get("message") or "")
+            stack = str(crash_report.get("stack") or "")
             asyncio.create_task(
                 self.trigger_self_heal(
                     service_name=svc_name,
-                    replica_id=batch.replica_id,
-                    failure_reason=f"SDK crash hook: {batch.crash_report.message[:180]}",
-                    extra_crash_logs=f"{batch.crash_report.message}\n{batch.crash_report.stack}",
+                    replica_id=replica_id,
+                    failure_reason=f"SDK crash hook: {msg[:180]}",
+                    extra_crash_logs=f"{msg}\n{stack}",
                 )
             )
 

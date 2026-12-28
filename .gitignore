@@ -11,6 +11,8 @@ dist/
 build/
 target/
 sdk/java/target/
+*.test
+*.prof
 
 # Runtime state, databases, learned per-service models
 *.db

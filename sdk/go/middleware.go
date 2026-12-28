@@ -26,10 +26,10 @@ import (
 )
 
 const (
-	// DefaultMaxInspectBytes is the default bounded body inspection window (64 KB).
-	DefaultMaxInspectBytes = 65536
-	// MaxAllowedInspectBytes is the upper configurable inspection window (128 KB, Cloudflare parity).
-	MaxAllowedInspectBytes = 131072
+	// DefaultMaxInspectBytes is the default bounded body inspection window (128 KB, Cloudflare parity).
+	DefaultMaxInspectBytes = 131072
+	// MaxAllowedInspectBytes is the upper configurable inspection window (256 KB).
+	MaxAllowedInspectBytes = 262144
 )
 
 // Config configures the AegisOS v3.1 Go net/http middleware.
@@ -54,17 +54,18 @@ type Config struct {
 }
 
 type inspectRequest struct {
-	ClientIP      string `json:"client_ip"`
-	SessionID     string `json:"session_id"`
-	Method        string `json:"method"`
-	Path          string `json:"path"`
-	QueryString   string `json:"query_string"`
-	BodyPreview   string `json:"body_preview"`
-	UserAgent     string `json:"user_agent"`
-	HeaderCount   int    `json:"header_count"`
-	ContentLength int64  `json:"content_length"`
-	ReplicaID     string `json:"replica_id"`
-	ServiceName   string `json:"service_name"`
+	ClientIP       string `json:"client_ip"`
+	SessionID      string `json:"session_id"`
+	Method         string `json:"method"`
+	Path           string `json:"path"`
+	QueryString    string `json:"query_string"`
+	BodyPreview    string `json:"body_preview"`
+	UserAgent      string `json:"user_agent"`
+	HeadersPreview string `json:"headers_preview"`
+	HeaderCount    int    `json:"header_count"`
+	ContentLength  int64  `json:"content_length"`
+	ReplicaID      string `json:"replica_id"`
+	ServiceName    string `json:"service_name"`
 }
 
 type inspectResponse struct {
@@ -349,7 +350,7 @@ func (m *Middleware) peekBodySafely(r *http.Request) ([]byte, string) {
 	}
 	peekLimit := m.cfg.MaxInspectBytes
 	if strings.Contains(strings.ToLower(ct), "multipart/form-data") {
-		peekLimit = minInt(peekLimit, 16384)
+		peekLimit = minInt(peekLimit, 32768)
 	}
 	origBody := r.Body
 	peeked, err := io.ReadAll(io.LimitReader(origBody, int64(peekLimit)))
@@ -486,7 +487,7 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 			ch, cm, ce, cmem, cem := m.responseCache.Stats()
 			writeJSON(w, http.StatusOK, map[string]any{
 				"sdk":               "aegis-sdk-go",
-				"version":           "3.1.0",
+				"version":           "4.0.0",
 				"mode":              m.cfg.Mode,
 				"service_name":      m.cfg.ServiceName,
 				"replica_id":        m.cfg.ReplicaID,
@@ -520,6 +521,7 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 		clientIP := ResolveClientIP(r.RemoteAddr, r.Header, m.cfg.TrustProxy, m.trustedCIDRs)
 		sessionID := extractSessionID(r)
 		userAgent := r.UserAgent()
+		headersPreview := ExtractInspectableHeaders(r.Header)
 		headerCount := len(r.Header)
 		peekedBytes, bodyText := m.peekBodySafely(r)
 		effContentLen := r.ContentLength
@@ -635,27 +637,28 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 		}
 
 		// 5. Synchronous Engine deep inspection ONLY when suspicious pre-filter triggers
-		if m.ruleCache.NeedsDeepInspect(path, query, bodyText, clientIP) {
+		if m.ruleCache.NeedsDeepInspect(path, query, bodyText, clientIP, userAgent, headersPreview) {
 			qSend := query
-			if len(qSend) > 4096 {
-				qSend = qSend[:4096]
+			if len(qSend) > m.cfg.MaxInspectBytes {
+				qSend = qSend[:m.cfg.MaxInspectBytes]
 			}
 			bSend := bodyText
 			if len(bSend) > m.cfg.MaxInspectBytes {
 				bSend = bSend[:m.cfg.MaxInspectBytes]
 			}
 			verdict := m.inspectWithEngine(r.Context(), inspectRequest{
-				ClientIP:      clientIP,
-				SessionID:     sessionID,
-				Method:        method,
-				Path:          path,
-				QueryString:   qSend,
-				BodyPreview:   bSend,
-				UserAgent:     userAgent,
-				HeaderCount:   headerCount,
-				ContentLength: effContentLen,
-				ReplicaID:     m.cfg.ReplicaID,
-				ServiceName:   m.cfg.ServiceName,
+				ClientIP:       clientIP,
+				SessionID:      sessionID,
+				Method:         method,
+				Path:           path,
+				QueryString:    qSend,
+				BodyPreview:    bSend,
+				UserAgent:      userAgent,
+				HeadersPreview: headersPreview,
+				HeaderCount:    headerCount,
+				ContentLength:  effContentLen,
+				ReplicaID:      m.cfg.ReplicaID,
+				ServiceName:    m.cfg.ServiceName,
 			})
 			if verdict != nil && isAutonomous {
 				switch verdict.Decision {

@@ -1,7 +1,16 @@
 {
   "name": "aegis-sdk-node",
-  "version": "3.1.0",
-  "description": "AegisOS Production Middleware SDK for Node.js/Express — Autonomous WAF, Active Shadow Honeypot Deception, Safe HTTP Caching, Distributed Rate Limiting, and DB Health Telemetry",
+  "version": "4.0.0",
+  "description": "AegisOS v4.0 Production Middleware SDK for Node.js/Express — Autonomous WAF, Active OpenAPI Shadow Honeypot Deception, 128 KB Streaming Inspection, Safe HTTP Caching, Distributed Rate Limiting & DB Health Telemetry",
+  "homepage": "https://abhijeet5413.github.io/AegisOS/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ABHIJEET5413/AegisOS.git",
+    "directory": "sdk/node"
+  },
+  "bugs": {
+    "url": "https://github.com/ABHIJEET5413/AegisOS/issues"
+  },
   "main": "./index.js",
   "module": "./index.mjs",
   "types": "./index.d.ts",
@@ -35,12 +44,17 @@
   "keywords": [
     "aegis-os",
     "waf",
-    "security",
+    "web-application-firewall",
+    "rasp",
+    "express-security",
+    "api-security",
     "honeypot",
+    "rate-limiter",
     "self-healing",
-    "express",
+    "owasp",
+    "devsecops",
     "middleware",
-    "rate-limit",
-    "observability"
+    "cybersecurity",
+    "anomaly-detection"
   ]
 }

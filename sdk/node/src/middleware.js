@@ -82,19 +82,21 @@ const SKIP_INSPECT_HEADERS = new Set([
 
 function extractInspectableHeaders(headers) {
   if (!headers) return '';
-  const parts = [];
+  let parts = null;
   let total = 0;
-  for (const [rawKey, rawVal] of Object.entries(headers)) {
+  for (const rawKey in headers) {
     const k = rawKey.toLowerCase();
     if (SKIP_INSPECT_HEADERS.has(k) || k === 'user-agent' || k.startsWith('x-aegis-')) continue;
+    const rawVal = headers[rawKey];
     const v = Array.isArray(rawVal) ? rawVal.join(' ') : String(rawVal || '');
     if (!v) continue;
     const seg = `${k}:${v}`;
+    if (parts === null) parts = [];
     parts.push(seg);
     total += seg.length;
     if (total >= 2048) break;
   }
-  return parts.join(' ').slice(0, 2048);
+  return parts === null ? '' : parts.join(' ').slice(0, 2048);
 }
 
 function extractSessionId(req) {
@@ -173,7 +175,7 @@ function inspectBodyStreamSafely(req, maxInspectBytes) {
       return;
     }
 
-    const peekLimit = isMultipart ? Math.min(maxInspectBytes, 16384) : maxInspectBytes;
+    const peekLimit = isMultipart ? Math.min(maxInspectBytes, 32768) : maxInspectBytes;
     const expectStreamingPassthrough = isMultipart || declaredLen > maxInspectBytes;
 
     const chunks = [];
@@ -318,8 +320,8 @@ function aegisAutopilot(options = {}) {
   const inspectTimeoutMs = options.inspectTimeoutMs || 200;
   const trustProxy = options.trustProxy === true; // Secure default: false!
   const trustedProxies = Array.isArray(options.trustedProxies) ? options.trustedProxies : [];
-  const rawMaxInspect = Number(options.maxInspectBytes || process.env.AEGIS_MAX_INSPECT_BYTES || 65536);
-  const maxInspectBytes = Math.min(131072, Math.max(1024, Number.isFinite(rawMaxInspect) ? rawMaxInspect : 65536));
+  const rawMaxInspect = Number(options.maxInspectBytes || process.env.AEGIS_MAX_INSPECT_BYTES || 131072);
+  const maxInspectBytes = Math.min(262144, Math.max(1024, Number.isFinite(rawMaxInspect) ? rawMaxInspect : 131072));
   const bgEnabled = !options.disableBackgroundSync;
 
   const ruleCache = new RuleCache();
@@ -416,6 +418,9 @@ function aegisAutopilot(options = {}) {
     ].join('\n');
   }
 
+  const reqIdPrefix = crypto.randomBytes(6).toString('hex');
+  let reqIdSeq = 0;
+
   const middleware = async function aegisMiddleware(req, res, next) {
     const startNs = process.hrtime.bigint();
     const originalUrl = req.originalUrl || req.url || '/';
@@ -433,7 +438,7 @@ function aegisAutopilot(options = {}) {
     if (path === '/_aegis/status') {
       res.json({
         sdk: 'aegis-sdk-node',
-        version: '3.0.0',
+        version: '4.0.0',
         mode,
         service_name: serviceName,
         replica_id: replicaId,
@@ -455,8 +460,8 @@ function aegisAutopilot(options = {}) {
       }
     }
 
-    // Propagate correlation ID
-    const reqId = req.headers['x-request-id'] || crypto.randomBytes(8).toString('hex');
+    // Propagate correlation ID (zero-syscall fast-path when caller omits X-Request-ID)
+    const reqId = req.headers['x-request-id'] || `${reqIdPrefix}-${(++reqIdSeq).toString(36)}`;
     res.setHeader('X-Request-ID', String(reqId));
 
     metricsCollector.onRequestStart();
@@ -467,7 +472,9 @@ function aegisAutopilot(options = {}) {
     const headersPreview = extractInspectableHeaders(req.headers);
     const headerCount = Object.keys(req.headers || {}).length;
 
-    const { rawBody, bodyText, contentLength } = await inspectBodyStreamSafely(req, maxInspectBytes);
+    const { rawBody, bodyText, contentLength } = BODY_METHODS.has(method)
+      ? await inspectBodyStreamSafely(req, maxInspectBytes)
+      : { rawBody: null, bodyText: '', contentLength: 0 };
 
     const recordEvent = ({
       statusCode,
@@ -540,7 +547,7 @@ function aegisAutopilot(options = {}) {
     }
 
     // 3. Hot-pushed active adaptive rules (multi-pass canonicalized + literal-hint screened inside matchRules)
-    const matchedRule = ruleCache.matchRules(`${path}?${queryString} ${bodyText}`);
+    const matchedRule = ruleCache.rules.size > 0 ? ruleCache.matchRules(`${path}?${queryString} ${bodyText}`) : null;
     if (matchedRule && isAutonomous) {
       if (matchedRule.action === 'block') {
         res.setHeader('X-Aegis-Replica', replicaId);
@@ -616,7 +623,7 @@ function aegisAutopilot(options = {}) {
         session_id: sessionId,
         method,
         path,
-        query_string: queryString.slice(0, 4096),
+        query_string: queryString.slice(0, maxInspectBytes),
         body_preview: bodyText.slice(0, maxInspectBytes),
         user_agent: userAgent.slice(0, 512),
         headers_preview: headersPreview,

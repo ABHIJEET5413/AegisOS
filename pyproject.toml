@@ -4,15 +4,46 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aegis-os-cli"
-version = "3.1.0"
-description = "AegisOS v3.1 Enterprise CLI for initializing credentials, diagnosing clusters, and running empirical benchmarks"
+version = "4.0.0"
+description = "AegisOS v4.0 Enterprise CLI for initializing fail-closed credentials, diagnosing clusters, verifying ReDoS safety, and running empirical WAF benchmarks"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
+keywords = [
+    "waf",
+    "web-application-firewall",
+    "api-security",
+    "self-healing",
+    "honeypot",
+    "devsecops",
+    "kubernetes",
+    "owasp",
+    "aegis-os",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "Topic :: Security",
+    "Topic :: System :: Systems Administration",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
 dependencies = [
     "httpx>=0.27.0",
     "pyyaml>=6.0.1",
 ]
+
+[project.urls]
+Homepage = "https://abhijeet5413.github.io/AegisOS/"
+Documentation = "https://abhijeet5413.github.io/AegisOS/"
+Repository = "https://github.com/ABHIJEET5413/AegisOS"
+Issues = "https://github.com/ABHIJEET5413/AegisOS/issues"
+Changelog = "https://github.com/ABHIJEET5413/AegisOS/blob/main/CHANGELOG.md"
 
 [project.scripts]
 aegis = "cli.aegis_cli:main"

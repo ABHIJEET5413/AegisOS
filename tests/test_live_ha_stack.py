@@ -46,7 +46,6 @@ def _start_engine_instance(
         environment="production",
         host="127.0.0.1",
         port=port,
-        default_driver="passive",
         data_dir=data_dir,
         model_dir=model_dir,
         sdk_api_key="ha-sdk-key",

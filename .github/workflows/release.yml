@@ -68,11 +68,39 @@ jobs:
       - name: Package and push Helm chart
         env:
           HELM_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
+          OWNER_LOWER="${REPO_OWNER,,}"
           echo "$HELM_REGISTRY_PASSWORD" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
           helm package deploy/helm/aegis-os --version "$VERSION" --app-version "$VERSION"
-          helm push "aegis-os-${VERSION}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts"
+          helm push "aegis-os-${VERSION}.tgz" "oci://ghcr.io/${OWNER_LOWER}/charts"
+
+  create-github-release:
+    name: Create GitHub Release
+    needs: [verify-release, publish-docker-images, publish-helm-chart]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish GitHub Release with changelog highlights
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          awk -v ver="$VER" '
+            $0 ~ "^## \\[" ver "\\]" { printing=1 }
+            printing && $0 ~ "^## \\[" && $0 !~ "^## \\[" ver "\\]" { exit }
+            printing { print }
+          ' CHANGELOG.md > /tmp/release_notes.md
+          if [ ! -s /tmp/release_notes.md ]; then
+            echo "Release ${TAG} — see CHANGELOG.md for full details." > /tmp/release_notes.md
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "AegisOS ${TAG}" --notes-file /tmp/release_notes.md
+          else
+            gh release create "$TAG" --title "AegisOS ${TAG}" --notes-file /tmp/release_notes.md --latest
+          fi
 
   publish-npm-sdk:
     name: Publish aegis-sdk-node to npm

@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="AegisOS v4.0 — Open-Source Autonomous Cyber-Immune &amp; Self-Healing Platform">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#050814"/>
+      <stop offset="55%" stop-color="#0b132b"/>
+      <stop offset="100%" stop-color="#081c2c"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="55%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="80%" cy="25%" r="45%">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <rect width="1200" height="630" fill="url(#glow)"/>
+  <g stroke="#1e293b" stroke-width="1" opacity="0.45">
+    <line x1="0" y1="90" x2="1200" y2="90"/><line x1="0" y1="180" x2="1200" y2="180"/>
+    <line x1="0" y1="270" x2="1200" y2="270"/><line x1="0" y1="360" x2="1200" y2="360"/>
+    <line x1="0" y1="450" x2="1200" y2="450"/><line x1="0" y1="540" x2="1200" y2="540"/>
+    <line x1="150" y1="0" x2="150" y2="630"/><line x1="300" y1="0" x2="300" y2="630"/>
+    <line x1="450" y1="0" x2="450" y2="630"/><line x1="600" y1="0" x2="600" y2="630"/>
+    <line x1="750" y1="0" x2="750" y2="630"/><line x1="900" y1="0" x2="900" y2="630"/>
+    <line x1="1050" y1="0" x2="1050" y2="630"/>
+  </g>
+  <rect x="64" y="58" width="214" height="36" rx="18" fill="#0f2942" stroke="#22d3ee" stroke-opacity="0.5"/>
+  <circle cx="88" cy="76" r="5" fill="#34d399"/>
+  <text x="104" y="81" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" font-weight="700" fill="#67e8f9">OPEN SOURCE · MIT · v4.0</text>
+  <g transform="translate(910,120)">
+    <path d="M110 0 L210 42 L210 132 C210 202 166 254 110 282 C54 254 10 202 10 132 L10 42 Z" fill="#0b1d36" stroke="url(#accent)" stroke-width="5"/>
+    <path d="M110 32 L182 62 L182 128 C182 182 149 224 110 246 C71 224 38 182 38 128 L38 62 Z" fill="#0e2948" stroke="#34d399" stroke-opacity="0.4" stroke-width="2"/>
+    <polyline points="74,140 100,166 150,108" fill="none" stroke="#34d399" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="64" y="190" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="74" font-weight="800" fill="#f8fafc" letter-spacing="-2">Aegis<tspan fill="url(#accent)">OS</tspan></text>
+  <text x="64" y="250" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="30" font-weight="600" fill="#cbd5e1">Autonomous Cyber-Immune &amp; Self-Healing Platform</text>
+  <text x="64" y="294" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="21" fill="#94a3b8">Zero-Code Edge Gateway · 3-Line Node, Python &amp; Go SDKs · OpenAPI Shadow Honeypot</text>
+  <g transform="translate(64,344)">
+    <rect x="0" y="0" width="248" height="106" rx="14" fill="#0f172a" stroke="#1e293b" stroke-width="2"/>
+    <text x="20" y="34" font-family="ui-monospace, monospace" font-size="13" fill="#94a3b8">GOTESTWAF SCORE</text>
+    <text x="20" y="76" font-family="system-ui, sans-serif" font-size="38" font-weight="800" fill="#34d399">95.2%</text>
+    <text x="150" y="74" font-family="ui-monospace, monospace" font-size="13" fill="#67e8f9">100% TN</text>
+
+    <rect x="268" y="0" width="248" height="106" rx="14" fill="#0f172a" stroke="#1e293b" stroke-width="2"/>
+    <text x="288" y="34" font-family="ui-monospace, monospace" font-size="13" fill="#94a3b8">SDK FAST-PATH</text>
+    <text x="288" y="76" font-family="system-ui, sans-serif" font-size="38" font-weight="800" fill="#22d3ee">&lt; 0.4ms</text>
+    <text x="434" y="74" font-family="ui-monospace, monospace" font-size="13" fill="#94a3b8">128 KB</text>
+
+    <rect x="536" y="0" width="248" height="106" rx="14" fill="#0f172a" stroke="#1e293b" stroke-width="2"/>
+    <text x="556" y="34" font-family="ui-monospace, monospace" font-size="13" fill="#94a3b8">PURE ML (22 FEAT)</text>
+    <text x="556" y="76" font-family="system-ui, sans-serif" font-size="38" font-weight="800" fill="#a78bfa">0.1ms</text>
+    <text x="676" y="74" font-family="ui-monospace, monospace" font-size="13" fill="#c4b5fd">/ event</text>
+  </g>
+  <rect x="64" y="492" width="1072" height="78" rx="14" fill="#0a1122" stroke="#1e293b" stroke-width="1.5"/>
+  <text x="90" y="538" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="20" fill="#e2e8f0">
+    <tspan fill="#34d399">$</tspan> docker compose up -d   <tspan fill="#64748b">#</tspan> <tspan fill="#67e8f9">Zero-Code Edge WAF · Shadow Honeypot · War Room UI</tspan>
+  </text>
+  <text x="64" y="604" font-family="ui-monospace, monospace" font-size="15" fill="#64748b">github.com/ABHIJEET5413/AegisOS · Docker · Kubernetes · Helm · Node.js · Python · Go</text>
+</svg>

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-label="AegisOS v4.0 Banner">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#050814"/>
+      <stop offset="60%" stop-color="#0b1530"/>
+      <stop offset="100%" stop-color="#071e2f"/>
+    </linearGradient>
+    <linearGradient id="brand" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="320" rx="18" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="318" rx="17" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <g transform="translate(56,58)">
+    <path d="M88 0 L166 34 L166 106 C166 162 132 204 88 226 C44 204 10 162 10 106 L10 34 Z" fill="#0c203a" stroke="url(#brand)" stroke-width="5"/>
+    <polyline points="56,112 78,134 122,86" fill="none" stroke="#34d399" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="268" y="124" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="68" font-weight="800" fill="#f8fafc" letter-spacing="-1.5">Aegis<tspan fill="url(#brand)">OS</tspan> <tspan font-size="26" font-weight="700" fill="#67e8f9">v4.0</tspan></text>
+  <text x="268" y="168" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="24" font-weight="600" fill="#cbd5e1">Open-Source Autonomous Cyber-Immune &amp; Self-Healing Platform</text>
+  <text x="268" y="206" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="17" fill="#94a3b8">Zero-Code Edge Gateway · Node / Python / Go SDKs · 36 OWASP Rules + 22-Feature Pure ML · Dynamic Shadow Honeypot</text>
+  <g transform="translate(268,234)" font-family="ui-monospace, monospace" font-size="13" font-weight="700">
+    <rect x="0" y="0" width="182" height="32" rx="16" fill="#064e3b" stroke="#34d399" stroke-opacity="0.5"/>
+    <text x="16" y="21" fill="#6ee7b7">GoTestWAF 95.2%</text>
+    <rect x="196" y="0" width="170" height="32" rx="16" fill="#0c4a6e" stroke="#38bdf8" stroke-opacity="0.5"/>
+    <text x="214" y="21" fill="#7dd3fc">100% True Neg</text>
+    <rect x="380" y="0" width="174" height="32" rx="16" fill="#1e1b4b" stroke="#818cf8" stroke-opacity="0.5"/>
+    <text x="396" y="21" fill="#c7d2fe">&lt; 0.4ms Fast-Path</text>
+    <rect x="568" y="0" width="196" height="32" rx="16" fill="#1e293b" stroke="#475569"/>
+    <text x="586" y="21" fill="#e2e8f0">Docker · K8s · Helm</text>
+  </g>
+</svg>

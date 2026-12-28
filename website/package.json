@@ -1,0 +1,11 @@
+{
+  "name": "aegisos-website",
+  "version": "4.0.0",
+  "private": true,
+  "description": "SEO-optimized static documentation and landing site for AegisOS v4.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "preview": "npx --yes serve dist -l 4173"
+  }
+}

@@ -1,0 +1,6 @@
+# Artifact Hub repository verification metadata
+# Register this chart repository at https://artifacthub.io and populate repositoryID once assigned.
+repositoryID: aegis-os-helm
+owners:
+  - name: AegisOS Maintainers
+    email: security@aegisos.dev

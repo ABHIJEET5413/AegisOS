@@ -1,19 +1,47 @@
 apiVersion: v2
 name: aegis-os
-description: Autonomous Cyber-Immune & Self-Healing MAPE-K Platform for web applications, APIs, and microservices
+description: Autonomous Cyber-Immune & Self-Healing MAPE-K Platform — Zero-Code Edge WAF, OpenAPI Shadow Honeypot, 22-Feature Pure ML, Auto-Scaling & Self-Healing for Kubernetes
 type: application
-version: 3.1.0
-appVersion: "3.1.0"
-home: https://github.com/ABHIJEET5413/AegisOS
+version: 4.0.0
+appVersion: "4.0.0"
+home: https://abhijeet5413.github.io/AegisOS/
+icon: https://abhijeet5413.github.io/AegisOS/favicon.svg
 sources:
   - https://github.com/ABHIJEET5413/AegisOS
 keywords:
-  - security
   - waf
+  - web-application-firewall
+  - api-security
+  - security
   - honeypot
   - self-healing
   - autoscaling
+  - owasp
+  - devsecops
   - mape-k
   - kubernetes
+  - anomaly-detection
 maintainers:
-  - name: AegisOS Contributors
+  - name: AegisOS Maintainers
+    url: https://github.com/ABHIJEET5413/AegisOS
+annotations:
+  artifacthub.io/category: security
+  artifacthub.io/license: MIT
+  artifacthub.io/operator: "false"
+  artifacthub.io/prerelease: "false"
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://abhijeet5413.github.io/AegisOS/
+    - name: Source Code
+      url: https://github.com/ABHIJEET5413/AegisOS
+    - name: Empirical Benchmarks
+      url: https://abhijeet5413.github.io/AegisOS/benchmarks/
+  artifacthub.io/changes: |
+    - kind: added
+      description: Zero-Code Edge Protection Mode in Gateway (GATEWAY_INLINE_PROTECT=true)
+    - kind: added
+      description: 36 ReDoS-verified OWASP rules + safe Base64/UTF-7/overlong-UTF8 canonicalization (95.20% GoTestWAF score, 100% True Negative)
+    - kind: changed
+      description: Raised default streaming body inspection window to 128 KB across Gateway and all SDKs
+    - kind: changed
+      description: Upgraded 100% signature-free Pure ML to 22 statistical & behavioral features (100% zero-day outlier recall)

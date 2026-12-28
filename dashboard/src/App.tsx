@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Cpu,
@@ -23,10 +23,17 @@ import {
   YAxis,
 } from 'recharts';
 import { RadialGauge } from './components/RadialGauge';
-import { SecurityPanel } from './components/SecurityPanel';
-import { InfraPanel } from './components/InfraPanel';
-import { PerformancePanel } from './components/PerformancePanel';
 import { AutonomousAction, FullEngineState, TrafficEvent } from './types';
+
+const SecurityPanel = lazy(() =>
+  import('./components/SecurityPanel').then((m) => ({ default: m.SecurityPanel }))
+);
+const InfraPanel = lazy(() =>
+  import('./components/InfraPanel').then((m) => ({ default: m.InfraPanel }))
+);
+const PerformancePanel = lazy(() =>
+  import('./components/PerformancePanel').then((m) => ({ default: m.PerformancePanel }))
+);
 
 type TabKey = 'warroom' | 'security' | 'infra' | 'performance';
 type TrafficFilter = 'ALL' | 'NORMAL' | 'THREAT' | 'OPTIMIZED';
@@ -439,7 +446,12 @@ export default function App() {
             <div className="text-sm text-slate-400 font-mono">Loading AegisOS Control Plane...</div>
           </div>
         ) : activeTab === 'security' ? (
-          <SecurityPanel
+          <Suspense
+            fallback={
+              <div className="py-16 text-center text-xs text-slate-400 font-mono">Loading Security Panel...</div>
+            }
+          >
+            <SecurityPanel
             selectedService={selectedService}
             rules={state.rules}
             trappedClients={state.trapped_clients}
@@ -487,8 +499,14 @@ export default function App() {
               await fetchSnapshot();
             }}
           />
+          </Suspense>
         ) : activeTab === 'infra' ? (
-          <InfraPanel
+          <Suspense
+            fallback={
+              <div className="py-16 text-center text-xs text-slate-400 font-mono">Loading Infrastructure Panel...</div>
+            }
+          >
+            <InfraPanel
             replicas={state.replicas}
             incidents={state.incidents}
             scalingEvents={state.scaling_events}
@@ -504,8 +522,14 @@ export default function App() {
               await fetchSnapshot();
             }}
           />
+          </Suspense>
         ) : activeTab === 'performance' ? (
-          <PerformancePanel
+          <Suspense
+            fallback={
+              <div className="py-16 text-center text-xs text-slate-400 font-mono">Loading Performance Panel...</div>
+            }
+          >
+            <PerformancePanel
             endpoints={state.endpoints}
             rateLimits={state.rate_limits}
             mlModels={state.ml_models}
@@ -521,6 +545,7 @@ export default function App() {
               }
             }}
           />
+          </Suspense>
         ) : (
           <>
             <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">

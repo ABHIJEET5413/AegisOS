@@ -1,9 +1,17 @@
 FROM node:22-alpine
 
+LABEL org.opencontainers.image.title="AegisOS Multi-Service Streaming Gateway" \
+      org.opencontainers.image.description="Zero-Code Edge Protection HTTP/1.1 & WebSocket reverse proxy gateway with host/path routing, 128 KB streaming inspection, anti-IP-spoofing, safe caching, and authenticated control plane" \
+      org.opencontainers.image.url="https://abhijeet5413.github.io/AegisOS/" \
+      org.opencontainers.image.source="https://github.com/ABHIJEET5413/AegisOS" \
+      org.opencontainers.image.documentation="https://abhijeet5413.github.io/AegisOS/deployment/" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="4.0.0"
+
 WORKDIR /app
 RUN addgroup -S aegis && adduser -S aegis -G aegis
 
-COPY gateway/package.json gateway/server.js ./
+COPY gateway/package.json gateway/server.js gateway/inlineProtect.js ./
 RUN chown -R aegis:aegis /app
 
 USER aegis

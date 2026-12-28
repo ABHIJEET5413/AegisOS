@@ -1,7 +1,7 @@
 {
   "name": "aegis-gateway",
-  "version": "3.0.0",
-  "description": "AegisOS Production Streaming HTTP/1.1 & WebSocket Reverse Proxy Gateway with Authenticated Control Plane and Anti-IP-Spoofing",
+  "version": "4.0.0",
+  "description": "AegisOS v4.0 Production Streaming HTTP/1.1 & WebSocket Reverse Proxy Gateway with Optional Zero-Code Edge Protection Mode, Authenticated Control Plane, and Anti-IP-Spoofing",
   "main": "server.js",
   "license": "MIT",
   "scripts": {

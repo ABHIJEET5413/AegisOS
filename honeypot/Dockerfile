@@ -1,5 +1,13 @@
 FROM node:22-slim
 
+LABEL org.opencontainers.image.title="AegisOS Dynamic OpenAPI Shadow Honeypot" \
+      org.opencontainers.image.description="API-agnostic OpenAPI 3.x dynamic shadow honeypot synthesizing realistic watermarked canary responses and reporting attacker forensics to the AegisOS Engine" \
+      org.opencontainers.image.url="https://abhijeet5413.github.io/AegisOS/" \
+      org.opencontainers.image.source="https://github.com/ABHIJEET5413/AegisOS" \
+      org.opencontainers.image.documentation="https://abhijeet5413.github.io/AegisOS/architecture/" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="4.0.0"
+
 WORKDIR /app
 RUN groupadd -r aegis && useradd -r -g aegis aegis
 

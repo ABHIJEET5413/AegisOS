@@ -4,6 +4,7 @@ const http = require('node:http');
 const https = require('node:https');
 const net = require('node:net');
 const crypto = require('node:crypto');
+const { EdgeServiceProtector } = require('./inlineProtect');
 
 const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -125,6 +126,20 @@ function createGateway(options = {}) {
   const controlHost = options.controlHost || process.env.GATEWAY_CONTROL_HOST || '127.0.0.1';
   let controlToken = options.controlToken ?? process.env.AEGIS_GATEWAY_CONTROL_TOKEN ?? '';
   const maxBodyBytes = Number(options.maxBodyBytes ?? process.env.MAX_BODY_BYTES ?? 10 * 1024 * 1024);
+  const maxInspectBytes = Number(
+    options.maxInspectBytes ?? process.env.GATEWAY_MAX_INSPECT_BYTES ?? process.env.AEGIS_MAX_INSPECT_BYTES ?? 131072
+  );
+  const inlineProtectDefault =
+    options.inlineProtect !== undefined
+      ? Boolean(options.inlineProtect)
+      : String(process.env.GATEWAY_INLINE_PROTECT || '').toLowerCase() === 'true';
+  const engineUrl = (options.engineUrl || process.env.AEGIS_ENGINE_URL || 'http://engine:9000').replace(/\/$/, '');
+  const sdkApiKey = options.sdkApiKey || process.env.AEGIS_SDK_API_KEY || '';
+  const honeypotUrl = (options.honeypotUrl || process.env.AEGIS_HONEYPOT_URL || 'http://honeypot:5000').replace(/\/$/, '');
+  const inlineMode = options.inlineMode || process.env.AEGIS_MODE || 'autonomous';
+  const inlineInspectTimeoutMs = Number(options.inlineInspectTimeoutMs ?? process.env.GATEWAY_INSPECT_TIMEOUT_MS ?? 200);
+  const inlineRateLimitRpm = Number(options.inlineRateLimitRpm ?? process.env.GATEWAY_DEFAULT_RATE_LIMIT_RPM ?? 600);
+  const disableInlineBackgroundSync = Boolean(options.disableInlineBackgroundSync);
   const healthCheckPath = options.healthCheckPath || process.env.GATEWAY_HEALTH_PATH || '/health';
   const healthIntervalMs = Number(options.healthIntervalMs ?? process.env.GATEWAY_HEALTH_INTERVAL_MS ?? 5000);
   const trustedProxies = Array.isArray(options.trustedProxies)
@@ -146,12 +161,32 @@ function createGateway(options = {}) {
 
   /**
    * Per-service routing pools keyed by `service` name.
-   * Each pool supports independent `hostMatch[]`, `pathPrefix`, `stripPrefix`, round-robin index, and upstreams.
-   * @type {Map<string, { service: string, hostMatch: string[], pathPrefix: string, stripPrefix: boolean, upstreams: Array<{ id: string, url: string, service: string, healthy: boolean, failures: number }>, rrIndex: number }>}
+   * Each pool supports independent `hostMatch[]`, `pathPrefix`, `stripPrefix`, `inlineProtect`, round-robin index, and upstreams.
    */
   const servicePools = new Map();
+  /** @type {Map<string, EdgeServiceProtector>} */
+  const edgeProtectors = new Map();
 
-  function upsertServicePool({ service = 'default', hostMatch, pathPrefix, stripPrefix, upstreams }) {
+  function getOrCreateProtector(serviceName) {
+    let p = edgeProtectors.get(serviceName);
+    if (!p) {
+      p = new EdgeServiceProtector({
+        serviceName,
+        engineUrl,
+        apiKey: sdkApiKey,
+        honeypotUrl,
+        mode: inlineMode,
+        maxInspectBytes,
+        inspectTimeoutMs: inlineInspectTimeoutMs,
+        defaultRateLimitRpm: inlineRateLimitRpm,
+        disableBackgroundSync: disableInlineBackgroundSync,
+      });
+      edgeProtectors.set(serviceName, p);
+    }
+    return p;
+  }
+
+  function upsertServicePool({ service = 'default', hostMatch, pathPrefix, stripPrefix, inlineProtect, upstreams }) {
     const svcKey = String(service || 'default').trim() || 'default';
     const existing = servicePools.get(svcKey);
     const parsedHosts =
@@ -168,6 +203,12 @@ function createGateway(options = {}) {
         : '';
     const parsedStrip =
       stripPrefix !== undefined ? Boolean(stripPrefix) : existing ? existing.stripPrefix : false;
+    const parsedInline =
+      inlineProtect !== undefined
+        ? Boolean(inlineProtect)
+        : existing
+        ? existing.inlineProtect
+        : inlineProtectDefault;
 
     const normalizedUpstreams = (upstreams || []).map((u, idx) => ({
       id: String(u.id || `${svcKey}-${idx + 1}`),
@@ -182,9 +223,13 @@ function createGateway(options = {}) {
       hostMatch: parsedHosts,
       pathPrefix: parsedPrefix,
       stripPrefix: parsedStrip,
+      inlineProtect: parsedInline,
       upstreams: normalizedUpstreams,
       rrIndex: existing ? existing.rrIndex : 0,
     });
+    if (parsedInline) {
+      getOrCreateProtector(svcKey);
+    }
     return servicePools.get(svcKey);
   }
 
@@ -206,6 +251,7 @@ function createGateway(options = {}) {
         hostMatch: r.host_match ?? r.hostMatch,
         pathPrefix: r.path_prefix ?? r.pathPrefix,
         stripPrefix: r.strip_prefix ?? r.stripPrefix,
+        inlineProtect: r.inline_protect ?? r.inlineProtect,
         upstreams: r.upstreams || [],
       });
     }
@@ -231,6 +277,7 @@ function createGateway(options = {}) {
         host_match: pool.hostMatch,
         path_prefix: pool.pathPrefix,
         strip_prefix: pool.stripPrefix,
+        inline_protect: pool.inlineProtect,
         upstreams: pool.upstreams,
       };
     }
@@ -312,7 +359,7 @@ function createGateway(options = {}) {
     return raw;
   }
 
-  function proxyHttpRequest(req, res, tried = new Set(), fixedPool = null) {
+  async function proxyHttpRequest(req, res, tried = new Set(), fixedPool = null, edgeCtx = null) {
     if (draining) {
       res.writeHead(503, { 'Content-Type': 'application/json', Connection: 'close' });
       res.end(JSON.stringify({ error: 'Service Unavailable', message: 'Gateway draining' }));
@@ -337,15 +384,25 @@ function createGateway(options = {}) {
     }
 
     const effectivePath = rewriteRequestUrl(req.url || '/', pool);
+    const clientIp = resolveEdgeClientIp(req, trustedProxies);
+
+    // Zero-Code Edge Protection Mode (executes once per request before upstream proxying)
+    let activeEdge = edgeCtx;
+    if (!activeEdge && pool.inlineProtect) {
+      const protector = getOrCreateProtector(pool.service);
+      const outcome = await protector.evaluateEdgeRequest(req, res, { clientIp, effectiveUrl: effectivePath });
+      if (outcome.handled) return;
+      activeEdge = { protector, ...outcome };
+    }
+
     let target;
     try {
       target = new URL(effectivePath, upstream.url);
     } catch {
       tried.add(upstream.url);
-      return proxyHttpRequest(req, res, tried, pool);
+      return proxyHttpRequest(req, res, tried, pool, activeEdge);
     }
 
-    const clientIp = resolveEdgeClientIp(req, trustedProxies);
     const reqId = req.headers['x-request-id'] || crypto.randomBytes(8).toString('hex');
 
     // Strip any untrusted client-supplied X-Aegis-Client-Ip at edge!
@@ -383,15 +440,59 @@ function createGateway(options = {}) {
       (proxyRes) => {
         responseStarted = true;
         upstream.failures = 0;
+        const statusCode = proxyRes.statusCode || 200;
         const outHeaders = { ...proxyRes.headers };
         if (!outHeaders['x-aegis-replica']) outHeaders['x-aegis-replica'] = upstream.id;
         outHeaders['x-aegis-service'] = pool.service;
         outHeaders['x-request-id'] = String(reqId);
+        if (activeEdge) outHeaders['x-aegis-edge'] = 'protected';
+
+        const shouldCache = Boolean(activeEdge && activeEdge.cacheTtlMs > 0 && statusCode >= 200 && statusCode < 300);
+        if (shouldCache) {
+          const maxEntry = activeEdge.protector.responseCache.maxEntryBytes;
+          const capChunks = [];
+          let capBytes = 0;
+          let overflow = false;
+          if (!res.headersSent) {
+            outHeaders['x-aegis-cache'] = 'MISS';
+            res.writeHead(statusCode, outHeaders);
+          }
+          proxyRes.on('data', (chunk) => {
+            if (!overflow) {
+              if (capBytes + chunk.length <= maxEntry) {
+                capChunks.push(chunk);
+                capBytes += chunk.length;
+              } else {
+                overflow = true;
+                capChunks.length = 0;
+              }
+            }
+            res.write(chunk);
+          });
+          proxyRes.on('end', () => {
+            res.end();
+            if (!overflow) {
+              activeEdge.protector.responseCache.set(activeEdge.cacheMethod, activeEdge.cacheUrl, {
+                status: statusCode,
+                headers: proxyRes.headers,
+                body: Buffer.concat(capChunks),
+                ttlMs: activeEdge.cacheTtlMs,
+                reqHeaders: req.headers,
+              });
+            }
+            if (activeEdge.recordDone) activeEdge.recordDone(statusCode);
+          });
+          return;
+        }
+
         if (!res.headersSent) {
-          res.writeHead(proxyRes.statusCode || 200, outHeaders);
+          res.writeHead(statusCode, outHeaders);
         }
         // True zero-copy streaming pipe (supports SSE & multi-GB downloads seamlessly!)
         proxyRes.pipe(res);
+        if (activeEdge && activeEdge.recordDone) {
+          proxyRes.on('end', () => activeEdge.recordDone(statusCode));
+        }
       }
     );
 
@@ -405,7 +506,7 @@ function createGateway(options = {}) {
       tried.add(upstream.url);
       // Safe retry ONLY for idempotent methods WITHIN THE SAME SERVICE POOL BEFORE any bytes/headers sent!
       if (isIdempotent && !responseStarted && !res.headersSent && tried.size < pool.upstreams.length) {
-        proxyHttpRequest(req, res, tried, pool);
+        proxyHttpRequest(req, res, tried, pool, activeEdge);
         return;
       }
       if (!res.headersSent) {
@@ -414,10 +515,16 @@ function createGateway(options = {}) {
       } else {
         res.end();
       }
+      if (activeEdge && activeEdge.recordDone) activeEdge.recordDone(502);
     });
 
-    // Enforce streaming MAX_BODY_BYTES without buffering body in RAM
-    if (req.readableEnded || (isIdempotent && !req.headers['content-length'] && !req.headers['transfer-encoding'])) {
+    // If Zero-Code Edge peek completely consumed a small body, write it directly; otherwise stream!
+    if (activeEdge && activeEdge.streamConsumed) {
+      if (activeEdge.peekedBytes && activeEdge.peekedBytes.length > 0 && !proxyReq.destroyed) {
+        proxyReq.write(activeEdge.peekedBytes);
+      }
+      if (!proxyReq.destroyed) proxyReq.end();
+    } else if (req.readableEnded || (isIdempotent && !req.headers['content-length'] && !req.headers['transfer-encoding'])) {
       if (!proxyReq.destroyed) proxyReq.end();
     } else {
       req.on('data', (chunk) => {
@@ -496,11 +603,15 @@ function createGateway(options = {}) {
 
     if (req.method === 'GET' && reqPath === '/health') {
       const all = getAllUpstreamsFlat();
+      const edgeStats = {};
+      for (const [svc, p] of edgeProtectors.entries()) edgeStats[svc] = p.getStats();
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
           status: draining ? 'draining' : 'healthy',
           services: servicePools.size,
+          inline_protect_default: inlineProtectDefault,
+          edge_protectors: edgeStats,
           upstreams_total: all.length,
           upstreams_healthy: all.filter((u) => u.healthy).length,
         })
@@ -547,6 +658,7 @@ function createGateway(options = {}) {
                 hostMatch: r.host_match ?? r.hostMatch,
                 pathPrefix: r.path_prefix ?? r.pathPrefix,
                 stripPrefix: r.strip_prefix ?? r.stripPrefix,
+                inlineProtect: r.inline_protect ?? r.inlineProtect,
                 upstreams: r.upstreams,
               });
             }
@@ -557,6 +669,7 @@ function createGateway(options = {}) {
               hostMatch: body.host_match ?? body.hostMatch,
               pathPrefix: body.path_prefix ?? body.pathPrefix,
               stripPrefix: body.strip_prefix ?? body.stripPrefix,
+              inlineProtect: body.inline_protect ?? body.inlineProtect,
               upstreams: body.upstreams,
             });
           } else {
@@ -629,6 +742,9 @@ function createGateway(options = {}) {
   async function stop() {
     draining = true;
     if (healthTimer) clearInterval(healthTimer);
+    for (const p of edgeProtectors.values()) {
+      await p.stop();
+    }
     httpAgent.destroy();
     httpsAgent.destroy();
     await Promise.all([
@@ -644,6 +760,7 @@ function createGateway(options = {}) {
     stop,
     getUpstreams: getAllUpstreamsFlat,
     getRoutes: serializeRoutes,
+    getEdgeProtector: (svc = 'default') => edgeProtectors.get(svc) || null,
   };
 }
 

@@ -1,0 +1,216 @@
+name: AegisOS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene-zero-stub-gate:
+    name: Zero-Stub & Cleanliness Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify zero unfinished code stubs and zero demo leftovers
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          root = pathlib.Path(".")
+          skip_dirs = {".git", "node_modules", ".venv", "dist", "__pycache__"}
+          stub_terms = ["TO" + "DO", "FIX" + "ME", "NotImplemented" + "Error"]
+          demo_terms = ["nova" + "shop", "demo" + "-app", "/api/prod" + "ucts", "/api/analyt" + "ics/heavy", "/simu" + "late-"]
+          stub_re = re.compile(r"\b(" + "|".join(stub_terms) + r")\b")
+          demo_re = re.compile("(" + "|".join(re.escape(t) for t in demo_terms) + ")", re.IGNORECASE)
+
+          violations = []
+          for p in root.rglob("*"):
+              if not p.is_file() or any(part in skip_dirs for part in p.parts):
+                  continue
+              if p.suffix.lower() in {".png", ".jpg", ".ico", ".woff", ".woff2", ".pdf"}:
+                  continue
+              txt = p.read_text(encoding="utf-8", errors="ignore")
+              for i, line in enumerate(txt.splitlines(), 1):
+                  if stub_re.search(line):
+                      violations.append(f"STUB {p}:{i}: {line.strip()[:100]}")
+                  if demo_re.search(line):
+                      violations.append(f"DEMO {p}:{i}: {line.strip()[:100]}")
+
+          if violations:
+              print("\n".join(violations))
+              sys.exit(1)
+          print("Zero-stub & zero-demo hygiene gate PASSED.")
+          PY
+
+  node-components:
+    name: Node SDK, Gateway & Honeypot Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Test Node.js SDK (CJS + ESM + >64KB/128KB bypass + 1.5MB integrity + npm pack dry-run)
+        run: |
+          cd sdk/node
+          npm install --no-audit --no-fund
+          npm test
+          node -e "import('./index.mjs').then(m => { if (typeof m.aegisAutopilot !== 'function') process.exit(1); })"
+          npm pack --dry-run
+      - name: Test Multi-Service Streaming Gateway
+        run: |
+          cd gateway
+          npm test
+      - name: Test OpenAPI Dynamic Shadow Honeypot
+        run: |
+          cd honeypot
+          npm install --no-audit --no-fund
+          npm test
+
+  python-engine-sdk-e2e:
+    name: Engine, Python SDK (ASGI+WSGI), CLI & E2E Security Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Python dependencies & SDKs
+        run: |
+          pip install --upgrade pip
+          pip install -r engine/requirements.txt
+          pip install -e sdk/python
+          pip install -e .
+          (cd honeypot && npm install --no-audit --no-fund)
+          (cd sdk/node && npm install --no-audit --no-fund)
+      - name: Run full pytest suite (SDK + Engine + E2E Security)
+        run: pytest sdk/python/tests engine/tests tests -v
+      - name: Verify Python wheel packaging (aegis-sdk-python + aegis-os-cli)
+        run: |
+          pip install --quiet build
+          python -m build --wheel --outdir /tmp/dist-sdk sdk/python
+          python -m build --wheel --outdir /tmp/dist-cli .
+
+  live-ha-postgres-redis:
+    name: Live HA Integration Suite (PostgreSQL 16 + Redis 7 + 2 Engines)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: aegis
+          POSTGRES_PASSWORD: aegis_ci_password
+          POSTGRES_DB: aegis_ha
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aegis -d aegis_ha"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Engine dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r engine/requirements.txt
+      - name: Run live PostgreSQL ConnectionPool + 2-Engine Redis Pub/Sub HA tests
+        env:
+          TEST_POSTGRES_URL: postgresql://aegis:aegis_ci_password@127.0.0.1:5432/aegis_ha
+          TEST_REDIS_URL: redis://127.0.0.1:6379/0
+        run: pytest tests/test_live_ha_stack.py -v
+
+  go-sdk:
+    name: Go net/http SDK Tests & Race Detector
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: false
+      - name: Run Go unit tests with -race and fast-path benchmark
+        run: |
+          cd sdk/go
+          go vet ./...
+          go test -v -race -bench=. ./...
+
+  dashboard-build:
+    name: War Room Dashboard TypeScript & Vite Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Type-check & build War Room UI
+        run: |
+          cd dashboard
+          npm install --no-audit --no-fund
+          npm run build
+
+  kubernetes-helm-lint:
+    name: Kubernetes & Helm Chart Validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Lint and template Helm chart
+        run: |
+          helm lint deploy/helm/aegis-os
+          helm template aegis deploy/helm/aegis-os > /tmp/rendered.yaml
+          helm template aegis-ha deploy/helm/aegis-os \
+            --set storage.databaseUrl=postgresql://aegis:pass@pg:5432/aegis \
+            --set redis.url=redis://redis:6379/0 \
+            --set engine.hpa.enabled=true \
+            --set ingress.enabled=true \
+            --set serviceMonitor.enabled=true > /tmp/rendered-ha.yaml
+      - name: Validate Docker Compose config
+        run: docker compose --env-file .env.example config --quiet
+
+  docker-build-check:
+    name: Production Docker Image Build Verification
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: engine
+            file: engine/Dockerfile
+          - name: gateway
+            file: gateway/Dockerfile
+          - name: honeypot
+            file: honeypot/Dockerfile
+          - name: dashboard
+            file: dashboard/Dockerfile
+          - name: standalone
+            file: Dockerfile.standalone
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          push: false
+          load: false
+          tags: aegis-os/${{ matrix.name }}:ci-test

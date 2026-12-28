@@ -1,4 +1,4 @@
-# AegisOS v4.0 — Global Discoverability, Registry Publishing & Launch Playbook
+# AegisOS v5.0 — Global Discoverability, Registry Publishing & Launch Playbook
 
 This playbook contains the exact metadata, release commands, and high-signal distribution channels to make **AegisOS** globally discoverable across GitHub, Google Search, package registries, container hubs, Kubernetes catalogs, and developer communities.
 
@@ -6,9 +6,9 @@ This playbook contains the exact metadata, release commands, and high-signal dis
 
 ## 1. GitHub Repository Metadata (About Box)
 
-### Description (292 / 350 chars)
+### Description (312 / 350 chars)
 ```text
-Open-source autonomous cyber-immune WAF, OpenAPI shadow honeypot & self-healing API gateway. Zero-Code Edge Mode for any language + 3-line Node, Python & Go SDKs. 36 OWASP rules + 22-feature pure ML, adaptive auto-rules, auto-scaling, self-healing & safe caching. Docker, K8s & Helm ready.
+Open-source autonomous cyber-immune WAF, Code-Sink RASP, stateful OpenAPI shadow honeypot & self-healing API gateway. Go Edge Gateway (HTTP/2 h2c + gRPC) + Envoy ext_authz + Node, Python, Go & Java/Spring SDKs. Positive-security OpenAPI, BOLA, GraphQL/gRPC, 22-feat Pure ML & eBPF Falco/Tetragon bridge.
 ```
 
 ### Website URL (after enabling GitHub Pages)

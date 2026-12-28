@@ -1,8 +1,11 @@
-# AegisOS v4.0 — Production Architecture & Engineering Specification
+# AegisOS v5.0 — Production Architecture & Engineering Specification
 
 ## 1. Platform Overview
 
-**AegisOS** is an application-agnostic, multi-service **Autonomous Cyber-Immune & Self-Healing Platform** engineered around a closed-loop **MAPE-K (Monitor, Analyze, Plan, Execute, Knowledge)** control plane. Engineering teams can either deploy **Zero-Code Edge Protection Mode** (`GATEWAY_INLINE_PROTECT=true`) in front of *any* HTTP backend language (Java, Rust, PHP, Ruby, .NET, monoliths) or attach a lightweight middleware SDK (`aegis-sdk-node` for Node.js/Express, `aegis-sdk-python` for Python ASGI/WSGI, or `aegis-sdk-go` for Go `net/http`) in three lines of code, enabling autonomous security defense, active deception, auto-scaling, self-healing, and performance/database health management across heterogeneous fleets.
+**AegisOS** is an application-agnostic, multi-service **Autonomous Cyber-Immune, Code-Sink RASP & Self-Healing Platform** engineered around a closed-loop **MAPE-K (Monitor, Analyze, Plan, Execute, Knowledge)** control plane. Engineering teams can deploy:
+- **Zero-Code Go Edge Gateway (`gateway-go`)** with native HTTP/2 (`h2c` & TLS), TLS cert hot-reload, opt-in ACME/Let's Encrypt auto-TLS, and dual-window (`128 KB head + 16 KB tail`) streaming inspection in front of *any* HTTP/GraphQL/gRPC backend language (Java, Rust, PHP, Ruby, .NET, monoliths),
+- **Envoy `ext_authz` Adapter (`POST /api/v1/ext_authz`)** inside existing Envoy / Istio / Contour meshes, or
+- **3-Line Native Middleware SDKs** (`aegis-sdk-node`, `aegis-sdk-python` ASGI/WSGI, `aegis-sdk-go`, and `aegis-sdk-java` for Jakarta Servlet / Spring Boot 3) with optional **Code-Sink RASP** guards.
 
 ---
 
@@ -10,88 +13,69 @@
 
 ```mermaid
 flowchart LR
-    Clients["External Clients / Load Balancers"] -->|HTTP/1.1, WS, SSE| GW["Streaming Edge Gateway (:8080)<br/>Zero-Code Edge Mode · Host/Path Pools · Anti-Spoofing"]
-    GW -->|Upstream Keep-Alive Pool| SVC["Protected Backend Services (1..N)<br/>Node / Python ASGI+WSGI / Go / Any HTTP App"]
-    SVC <-->|DB Instrumentation Hooks| AppDB[("Service Databases<br/>Postgres / MySQL / SQLite")]
-    SVC -.->|Silent Proxy for Trapped Clients| HP["Dynamic OpenAPI Shadow Honeypot (:5000)<br/>Schema-Driven Canary Synthesis"]
+    Clients["External Clients / Load Balancers"] -->|HTTP/1.1 · HTTP/2 h2c · gRPC · GraphQL · WS| GW["Go Edge Gateway (gateway-go :8080)<br/>Zero-Code Edge Mode · Dual-Window 128KB+16KB Peek · TLS/ACME"]
+    Clients -.->|Optional Mesh Mode| Envoy["Envoy Proxy (ext_authz)"]
+    GW --> SVC["Protected Services (1..N)<br/>Node · Python ASGI/WSGI · Go · Java/Spring · Any HTTP App"]
+    SVC <-->|Code-Sink RASP + DB Health Hooks| AppDB[("Service Databases<br/>Postgres / MySQL / SQLite")]
+    SVC -.->|Silent Proxy for Trapped Clients| HP["Stateful OpenAPI Shadow Honeypot (:5000)<br/>Per-Attacker CRUD Isolation & Canary Tracking"]
+    eBPF["eBPF Runtime Sensors<br/>Falco · Cilium Tetragon"] -->|POST /api/v1/runtime/alerts| ENG
 
-    SVC -->|Authenticated HTTPS/WS<br/>AEGIS_SDK_API_KEY| ENG["AegisOS Autonomous Engine (:9000)<br/>Canonicalizer · 36 OWASP Rules · Tokenizer · 22-Feature Pure ML"]
-    HP -->|Authenticated Forensic Stream<br/>AEGIS_HONEYPOT_API_KEY| ENG
+    SVC -->|Authenticated HTTP/WS<br/>AEGIS_SDK_API_KEY| ENG["AegisOS Autonomous Engine (:9000)<br/>Canonicalizer · OpenAPI Validator · BOLA · GraphQL/gRPC · OWASP Rules · Tokenizer · 22-Feature Pure ML"]
+    Envoy -->|POST /api/v1/ext_authz| ENG
+    HP -->|Authenticated Forensics<br/>AEGIS_HONEYPOT_API_KEY| ENG
     ENG <-->|SQLite WAL or Pooled PostgreSQL| DB[("Knowledge Store")]
     ENG <-->|Optional Distributed State & Pub/Sub| Redis[("Redis")]
-    ENG -->|Docker / K8s / HMAC Webhook / Passive| Infra["Orchestrator Drivers"]
+    ENG -->|Docker · Kubernetes · HMAC Webhook · Passive| Infra["Orchestrator Drivers"]
     ENG -->|Authenticated Control API<br/>AEGIS_GATEWAY_CONTROL_TOKEN| GW
-    ENG -->|Slack / Discord / PagerDuty / Webhook| Alerts["Alert Dispatcher"]
-    ENG -->|Prometheus /metrics + OTLP| Obs["Observability Stack"]
-    ENG <-->|JWT Admin Auth + WS /ws/dashboard| UI["War Room Control Center (:3001)"]
+    ENG -->|Opt-In Local Ollama / Gemini| LLM["Post-Mortem & Draft Patch Advisor (none default)"]
+    ENG -->|Opt-In STIX 2.1 / HMAC Peer Feeds| Fed["Federated Threat-Intel Exchange"]
+    ENG -->|Slack · Discord · PagerDuty · Webhook| Alerts["Alert Dispatcher"]
+    ENG -->|Prometheus /metrics · OTLP| Obs["Observability Stack"]
+    ENG <-->|Admin JWT + WS /ws/dashboard| UI["War Room Control Center (:3001)"]
 ```
 
 ---
 
 ## 3. Control-Plane & Transport Security Model
 
-Every Engine and Gateway control endpoint enforces scoped authentication with constant-time digest validation (`hmac.compare_digest` / `crypto.timingSafeEqual`):
+Every Engine and Gateway control endpoint enforces scoped authentication with constant-time digest validation (`hmac.compare_digest` / `crypto.timingSafeEqual` / `subtle.ConstantTimeCompare`):
 
 | Scope | Credential / Header | Authorized Surface |
 |---|---|---|
-| **SDK Data & Control Plane** | `X-Aegis-SDK-Key` (`AEGIS_SDK_API_KEY`) or WS `?api_key=` / header | `POST /api/v1/inspect`, `POST /api/v1/telemetry`, `POST /api/v1/db/telemetry`, `GET /api/v1/sdk/policy`, `WS /ws/sdk` |
+| **SDK, Gateway, Envoy & eBPF Data Plane** | `X-Aegis-SDK-Key` (`AEGIS_SDK_API_KEY`) or WS `?api_key=` / header | `POST /api/v1/inspect`, `ALL /api/v1/ext_authz`, `POST /api/v1/telemetry`, `POST /api/v1/db/telemetry`, `POST /api/v1/rasp/events`, `POST /api/v1/runtime/alerts`, `GET /api/v1/sdk/policy`, `WS /ws/sdk` |
 | **Shadow Honeypot Forensics** | `X-Aegis-Honeypot-Key` (`AEGIS_HONEYPOT_API_KEY`) | `POST /api/v1/honeypot/events`, `POST /api/v1/honeypot/canary-hit` |
-| **Admin & War Room Control** | `Authorization: Bearer <JWT>` (exchanged via `POST /api/v1/auth/login` using `AEGIS_ADMIN_API_KEY`) or `X-Aegis-Admin-Key` | `GET /api/v1/state`, `CRUD /api/v1/rules`, `POST /api/v1/rules/{id}/approve\|reject`, `CRUD /api/v1/services`, `POST /api/v1/ml/{service}/retrain`, `POST /api/v1/honeypot/specs/{service}`, `WS /ws/dashboard` |
+| **Admin & War Room Control** | `Authorization: Bearer <JWT>` (exchanged via `POST /api/v1/auth/login` using `AEGIS_ADMIN_API_KEY`) or `X-Aegis-Admin-Key` | `GET /api/v1/state`, `CRUD /api/v1/rules`, `POST /api/v1/rules/{id}/approve\|reject`, `CRUD /api/v1/services`, `POST /api/v1/schemas/{service}`, `PUT /api/v1/schemas/{service}/mode`, `GET /api/v1/bola/alerts`, `GET /api/v1/runtime/alerts`, `GET /api/v1/rasp/events`, `POST /api/v1/incidents/{id}/postmortem\|suggest-rule`, `GET /api/v1/threat-intel/export`, `POST /api/v1/ml/{service}/retrain`, `WS /ws/dashboard` |
+| **Read-Only Sandbox Mode (Opt-In)** | `POST /api/v1/auth/sandbox-token` (only when `AEGIS_READONLY_DEMO=true`) | Read-only War Room telemetry & safe `POST /api/v1/sandbox/probe`; all mutating admin endpoints return `403 Forbidden` |
 | **Gateway Upstream Control** | `X-Aegis-Gateway-Token` (`AEGIS_GATEWAY_CONTROL_TOKEN`) | `GET/POST /upstreams` on Gateway control port (`:8081`, bound to `127.0.0.1` by default) |
 
-- **Fail-Closed Production Startup**: When `AEGIS_ENV=production`, Engine startup aborts immediately if any required key is unset. In explicit `AEGIS_ENV=development` mode, cryptographically random ephemeral keys are generated and logged with a startup warning.
+- **Fail-Closed Production Startup**: When `AEGIS_ENV=production`, Engine and Gateway startup abort immediately if any required key is unset.
 - **Strict CORS**: Driven strictly by `CORS_ORIGINS` allowlist; wildcard `*` origins with credentials are disallowed.
 
 ---
 
-## 4. Anti-IP-Spoofing & Edge Trust Boundaries
+## 4. Deep Request Inspection, Protocol Parsers & Streaming Safety
 
-- Both SDKs default to `trustProxy = false`. When deployed behind a reverse proxy or ingress controller, operators specify explicit CIDR/IP allowlists via `trustedProxies` (e.g., `["127.0.0.1/32", "10.0.0.0/8"]`).
-- Client IP extraction inspects the peer socket address first; only if the socket peer belongs to `trustedProxies` does it parse `X-Forwarded-For` from **right-to-left**, stopping at the first untrusted hop.
-- The Gateway strips any untrusted client-supplied `X-Aegis-Client-Ip` header at ingress before setting the verified client address.
+### Dual-Window Streaming Peek (`128 KB Head + 16 KB Tail`, O(1) RAM)
+- Implemented across **Go Edge Gateway (`gateway-go`)**, **Node Gateway (`gateway/`)**, and all four SDKs (**Node**, **Python ASGI/WSGI**, **Go**, **Java**).
+- Payloads `<= 144 KB` are inspected completely before forwarding; multi-MB payloads stream with O(1) RAM (`128 KB` head buffer + `16 KB` circular `TailRingBuffer`), catching trailing padded payloads while forwarding `1.5 MB+` benign JSON & multipart binary uploads SHA-256 byte-for-byte intact.
 
----
+### Positive-Security OpenAPI 3.x Validator & API Security Guards
+- **OpenAPI 3.x Validator (`engine/analyzer/schema_validator.py`)**: Reuses specs uploaded via `POST /api/v1/schemas/{service}` (`off | monitor | enforce`) to detect undocumented shadow endpoints, disallowed HTTP methods, invalid param types/formats/enums, missing required JSON fields, and mass-assignment injections (`additionalProperties: false` / privilege escalation fields).
+- **BOLA / IDOR Behavioral Guard (`engine/analyzer/bola_detector.py`)**: Bounded sliding-window tracker keyed by `(service, actor_identity_hash, normalized_route_template)` with optional Redis HA backing, detecting high distinct object-ID cardinality, sequential numeric/UUID sweeps, and high 401/403/404 probe ratios.
+- **Native GraphQL, gRPC & JSON-RPC Parsers (`engine/analyzer/protocol_parsers.py`)**:
+  - Linear-time GraphQL lexical/AST analyzer enforcing `max_depth`, `max_aliases`, `max_selection_fields`, `max_batch_size`, and optional `block_introspection` while extracting arguments/variables into `PreparedRequest`.
+  - Non-destructive gRPC / gRPC-Web 5-byte LPM frame validator and wire-type-2 Protobuf UTF-8 string extractor preserving upstream binary frames intact.
+  - JSON-RPC 2.0 `method` and `params` inspection.
 
-## 5. Safe HTTP Caching & Streaming Body Guarantees
-
-### Safe Caching Contract (Zero Cross-User Data Leakage)
-- Requests containing `Authorization`, `Cookie`, or `Proxy-Authorization` are never cached unless explicitly marked public by policy.
-- Request and response `Cache-Control` directives (`no-store`, `no-cache`, `private`, `max-age`) are strictly honored; responses setting `Set-Cookie` or `Vary: *` are never cached.
-- Response `Vary` headers (e.g., `Accept-Encoding`, `Accept-Language`) are folded into cache keys.
-- Memory is bounded by both `maxEntryBytes` and total `maxMemoryBytes` with byte-accurate LRU eviction.
-
-### Streaming-Safe Body Inspection (128 KB Deep Inspection & Multi-MB Uploads)
-- **Python ASGI & WSGI SDKs**: Read downstream chunks incrementally, copying only up to `max_inspect_bytes` (default **128 KB / `131072`**, configurable up to 256 KB) into an inspection window while forwarding every chunk unmodified to FastAPI/Starlette/Flask/Django (zero truncation on > 1.5 MB uploads).
-- **Node.js & Go SDKs + Zero-Code Gateway**: Use non-destructive bounded stream peeking (`req.unshift` / `io.MultiReader`) so padded 100 KB+ attacks are always caught while multi-MB benign JSON and binary multipart uploads stream byte-for-byte intact.
-- **Streaming Gateway**: Uses native Node `http.request` piping with keep-alive connection pooling (`http.Agent`), per-service `host_match` & longest `path_prefix` routing pools, optional `GATEWAY_INLINE_PROTECT=true` Zero-Code Edge Mode, enforced `MAX_BODY_BYTES` (`413 Payload Too Large`), full `upgrade` proxying for WebSockets/SSE, and safe upstream retries exclusively for idempotent methods (`GET`, `HEAD`, `OPTIONS`) prior to sending response headers.
+### Single-Pass `PreparedRequest` + 22-Feature Pure Unsupervised ML
+- Every inspected request is canonicalized once (`engine/analyzer/canonicalizer.py`: multi-pass URL decode, IIS `%uXXXX`, overlong UTF-8, Unicode path confusables, Tomcat `..;/`, backslash folding, dot-segment resolution, HTML5 entities, UTF-7, SQL comments, safe Base64 extraction) and shared across Layer 1 (ReDoS-verified OWASP rules + O(n) SQLi/XSS lexical tokenizer) and Layer 2 (**22-feature 100% signature-free `IsolationForest`** executed via bit-exact compiled tree traversal with optional `onnxruntime`).
 
 ---
 
-## 6. Per-Service Pure Unsupervised ML & ReDoS-Safe Adaptive Immunity
+## 5. Defense in Depth: Code-Sink RASP, Stateful Honeypot, eBPF Bridge & Opt-In Advisors
 
-### Application-Agnostic 22-Feature Pure Unsupervised ML (`IsolationForest`)
-- Every protected `service_name` operates independently with its own feature baseline and persisted `IsolationForest + StandardScaler` model trained strictly on **22 purely statistical, structural, encoding, and behavioral features** (ZERO regexes, ZERO attack keywords, ZERO tokenizer scores — strictly isolated from Layer 1).
-- New services initialize in `learning` mode, capturing real normal traffic feature vectors (route template depth/length, unigram & bigram Shannon entropy, parameter value length variance, per-route payload size z-score, route/method surprisal, encoding layers decoded, obfuscation delta, client RPM & burst z-score, error ratio).
-- Once `min_baseline_samples` is reached, the Engine trains and percentile-calibrates the service model off the event loop (`asyncio.to_thread`) and compiles a bit-exact lock-free tree walker (`_CompiledIsolationForest`, with optional `onnxruntime` acceleration) before transitioning to `active` (or `shadow`) scoring.
-- Telemetry batches combine vectorized Cython batch scoring + DB persistence in a single off-loop thread hop, eliminating event-loop stalls under concurrent load.
-
-### ReDoS-Safe Adaptive Immunity with Governance
-- Candidate rules extracted from Shadow Honeypot captures pass three mandatory gates:
-  1. **ReDoS Static Analyzer**: Rejects nested quantifiers, backreferences, unbounded lookbehinds, and excessive pattern complexity; enforces linear-time matching with literal pre-screen tokens.
-  2. **Live Benign Corpus Regression Gate**: Validated with 0% false positives against the service's rolling ring buffer of recent real `NORMAL` traffic **plus** a built-in benign edge-case corpus (apostrophes like `O'Brien`, GraphQL queries, nested JSON, JWTs, URLs).
-  3. **Governance Lifecycle**: Configurable per service as `auto_deploy`, `shadow` (observes live matches for `shadow_rule_duration_sec` before promotion), or `approval_required` (admin approves/rejects in War Room).
-
----
-
-## 7. Multi-Service Data Layer & Pluggable Orchestration
-
-- **Bounded TelemetryMonitor**: Normalizes dynamic route segments (`/users/42` -> `/users/{id}`, UUIDs -> `{uuid}`, hex hashes -> `{hash}`) and periodically evicts idle per-IP tracking entries to guarantee constant memory bounds.
-- **Dual Storage Backends**: Embedded **SQLite WAL** (zero-ops default) and **PostgreSQL** (`DATABASE_URL`) behind a unified async-offloaded `KnowledgeStore` with automated retention pruning (`RETENTION_DAYS`, `MAX_TRAFFIC_ROWS`) and WAL checkpointing.
-- **Optional Redis Distributed State (`REDIS_URL`)**: Consistent sliding-window rate limiting across replicas, shared trapped-client registry, optional shared response cache, and Pub/Sub sync across HA Engine instances, with automatic circuit-breaker fallback to local memory.
-- **Orchestrator Drivers (`engine/executor/drivers/`)**:
-  - `DockerDriver`: Manages containers labeled `aegis.service=<name>`.
-  - `KubernetesDriver`: Scales Deployments, monitors Pod phases/OOMKills, collects Pod logs, and evicts unhealthy Pods via the official Kubernetes Python client.
-  - `WebhookDriver`: Dispatches HMAC-SHA256 signed lifecycle webhooks for ECS, Nomad, or VM autoscaling groups.
-  - `PassiveDriver`: Pure security, caching, rate-limiting, DB health, and observability without modifying compute infrastructure.
-- **Dynamic OpenAPI Shadow Honeypot**: Loads any service's OpenAPI 3.x specification and/or passively learned response shapes to synthesize schema-valid, watermarked canary payloads (canary tokens, decoy JWTs, decoy emails/IDs) and detects downstream canary token exfiltration/reuse.
-- **Observability & DB Health**: Prometheus `/metrics` on Engine and SDKs, structured JSON logging with `X-Request-ID`, optional OTLP tracing, Slack/Discord/PagerDuty/Webhook alerting, and lightweight SDK DB hooks (`pg`, `mysql2`, `better-sqlite3`, `sqlalchemy`, `asyncpg`) feeding slow-query and connection-pool telemetry into Pillar 4.
+- **Code-Sink RASP (`sdk/node/src/dbHealth.js`, `sdk/python/aegis_sdk/db_health.py`)**: Opt-in driver-sink SQL structural skeleton analyzer (`sqlStructureGuard`, `monitor | block`) and process-execution sink guard (`guardProcessSpawn` / `guard_subprocess`) reporting verified anomalies to `POST /api/v1/rasp/events`.
+- **Stateful Multi-Turn Shadow Honeypot (`honeypot/sessionStore.js`, `honeypot/synthesizer.js`)**: Maintains isolated per-attacker CRUD collection state in a bounded TTL LRU store (with optional `REDIS_URL` replication), persists attacker `POST`/`PUT`/`PATCH`/`DELETE` mutations across turns, issues watermarked decoy JWTs/canaries, tracks canary exfiltration, and emits enriched multi-turn timelines to the Engine.
+- **eBPF Runtime Security Bridge (`POST /api/v1/runtime/alerts`)**: Ingests Falco webhook JSON, Cilium Tetragon `process_exec`/`process_kprobe`, and generic runtime compromise alerts into Pillar 3 (`quarantine_or_replace`) with strict cooldown, hourly cap, and per-service `audit | dry_run | autonomous` safety modes.
+- **Opt-In LLM Post-Mortem & Virtual-Patch Advisor (`engine/analyzer/llm_advisor.py`)**: Disabled by default (`AEGIS_LLM_PROVIDER=none`). Supports local `ollama` (zero paid APIs) or opt-in `gemini`; draft patches are strictly ReDoS-verified and stored as `pending_review` (never auto-activated).
+- **Opt-In Federated Threat-Intel Sharing (`engine/analyzer/threat_feeds.py`)**: Disabled by default (`AEGIS_FEDERATED_EXPORT_ENABLED=false`). Publishes PII-scrubbed STIX 2.1 or compact JSON indicators (`GET /api/v1/threat-intel/export`) and subscribes to HMAC-verified peer feeds (`AEGIS_PEER_FEEDS`) alongside public CIDR blocklists (`AEGIS_THREAT_FEEDS`).

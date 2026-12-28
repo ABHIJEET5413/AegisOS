@@ -338,8 +338,9 @@ func minInt(a, b int) int {
 	return b
 }
 
-// peekBodySafely inspects up to MaxInspectBytes (or 16 KB for multipart/form-data) and replays
-// all peeked bytes via io.MultiReader so downstream handlers receive 100% of multi-MB bodies intact.
+// peekBodySafely inspects up to MaxInspectBytes + 16 KB tail window (144 KB total bounded RAM)
+// or 32 KB for multipart/form-data, and replays all peeked bytes via io.MultiReader so downstream
+// handlers receive 100% of multi-MB bodies intact while closing 128 KB padded trailing-payload bypasses.
 func (m *Middleware) peekBodySafely(r *http.Request) ([]byte, string) {
 	if r.Body == nil || (r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodPatch && r.Method != http.MethodDelete) {
 		return nil, ""
@@ -348,9 +349,9 @@ func (m *Middleware) peekBodySafely(r *http.Request) ([]byte, string) {
 	if isBinaryContentType(ct) {
 		return nil, ""
 	}
-	peekLimit := m.cfg.MaxInspectBytes
+	peekLimit := m.cfg.MaxInspectBytes + 16384
 	if strings.Contains(strings.ToLower(ct), "multipart/form-data") {
-		peekLimit = minInt(peekLimit, 32768)
+		peekLimit = minInt(m.cfg.MaxInspectBytes, 32768)
 	}
 	origBody := r.Body
 	peeked, err := io.ReadAll(io.LimitReader(origBody, int64(peekLimit)))
@@ -643,8 +644,8 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 				qSend = qSend[:m.cfg.MaxInspectBytes]
 			}
 			bSend := bodyText
-			if len(bSend) > m.cfg.MaxInspectBytes {
-				bSend = bSend[:m.cfg.MaxInspectBytes]
+			if len(bSend) > m.cfg.MaxInspectBytes+16384 {
+				bSend = bSend[:m.cfg.MaxInspectBytes+16384]
 			}
 			verdict := m.inspectWithEngine(r.Context(), inspectRequest{
 				ClientIP:       clientIP,

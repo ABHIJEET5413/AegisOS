@@ -1,20 +1,25 @@
-# Standalone one-command GoTestWAF benchmark stack for AegisOS v3.1
+# Full-Protocol GoTestWAF Benchmark Stack (REST + GraphQL + HTTP/2 h2c gRPC) for AegisOS v5.0
 # Usage:
 #   python benchmarks/run_gotestwaf.py
 # Or directly with Docker Compose:
 #   docker compose -f benchmarks/docker-compose.gotestwaf.yml up --build --abort-on-container-exit --exit-code-from gotestwaf
 #
-# Runs an authenticated AegisOS Engine (AEGIS_DEFAULT_RULE_ACTION=block for per-payload 403/200 WAF scoring
-# without IP-level banning), an AegisOS-protected Express target via aegis-sdk-node, the streaming Gateway,
-# and the official open-source wallarm/gotestwaf container.
+# Runs:
+#   1. Authenticated AegisOS Engine v5.0 (per-payload block mode, GraphQL introspection guard enabled)
+#   2. Multi-protocol REST + GraphQL + HTTP/2 h2c gRPC target server (zero SDK edits)
+#   3. AegisOS Go Edge Gateway (gateway-go) in Zero-Code Edge Protection mode (GATEWAY_INLINE_PROTECT=true, h2c, 128 KB head + 16 KB tail peek)
+#   4. Unmodified wallarm/gotestwaf container probing REST, SOAP, XMLRPC, GraphQL, gRPC, and false-positive corpora.
 
 services:
   engine:
     build:
-      context: ../engine
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: engine/Dockerfile
+    volumes:
+      - ./gotestwaf_engine.yaml:/etc/aegis/aegis.yaml:ro
     environment:
       AEGIS_ENV: production
+      AEGIS_CONFIG_FILE: "/etc/aegis/aegis.yaml"
       ENGINE_HOST: "0.0.0.0"
       ENGINE_PORT: "9000"
       AEGIS_SDK_API_KEY: "gtw-bench-sdk-key-01"
@@ -31,67 +36,61 @@ services:
       retries: 15
 
   target-app:
-    image: node:22-alpine
-    working_dir: /workspace
-    volumes:
-      - ../sdk/node:/workspace/sdk/node:ro
-      - ../honeypot/node_modules:/workspace/node_modules:ro
+    build:
+      context: ..
+      dockerfile: benchmarks/gotestwaf_target/Dockerfile
     environment:
-      NODE_PATH: /workspace/node_modules
-      AEGIS_ENGINE_URL: "http://engine:9000"
-      AEGIS_SDK_API_KEY: "gtw-bench-sdk-key-01"
-      AEGIS_SERVICE_NAME: "gotestwaf-target"
-      AEGIS_MODE: "autonomous"
-      AEGIS_MAX_INSPECT_BYTES: "131072"
-    command:
-      - node
-      - -e
-      - |
-        const express = require('express');
-        const { aegisAutopilot } = require('./sdk/node');
-        const app = express();
-        app.use(aegisAutopilot({
-          engineUrl: process.env.AEGIS_ENGINE_URL,
-          apiKey: process.env.AEGIS_SDK_API_KEY,
-          serviceName: 'gotestwaf-target',
-          replicaId: 'gtw-target-1',
-          mode: 'autonomous',
-          trustProxy: true,
-          trustedProxies: ['127.0.0.1/32', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'],
-          defaultRateLimitRpm: 100000,
-          inspectTimeoutMs: 500,
-          maxInspectBytes: 131072,
-        }));
-        app.get('/health', (_req, res) => res.json({ status: 'ok' }));
-        app.all('*', (req, res) => {
-          res.status(200).json({ ok: true, method: req.method, path: req.path });
-        });
-        app.listen(8000, '0.0.0.0', () => console.log('gotestwaf-target listening on :8000'));
-    depends_on:
-      engine:
-        condition: service_healthy
+      TARGET_PORT: "8000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8000/health"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
 
   gateway:
     build:
-      context: ../gateway
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: gateway-go/Dockerfile
     environment:
+      AEGIS_ENV: production
+      GATEWAY_HOST: "0.0.0.0"
       GATEWAY_PORT: "8080"
-      GATEWAY_CONTROL_PORT: "8081"
       GATEWAY_CONTROL_HOST: "0.0.0.0"
+      GATEWAY_CONTROL_PORT: "8081"
       AEGIS_GATEWAY_CONTROL_TOKEN: "gtw-bench-gw-token-05"
-      INITIAL_UPSTREAMS: "http://target-app:8000"
+      AEGIS_ENGINE_URL: "http://engine:9000"
+      AEGIS_SDK_API_KEY: "gtw-bench-sdk-key-01"
+      GATEWAY_INLINE_PROTECT: "true"
+      AEGIS_ENABLE_H2C: "true"
+      AEGIS_INSPECT_TIMEOUT_MS: "500"
+      AEGIS_RATE_LIMIT_RPM: "100000"
+      AEGIS_MAX_INSPECT_BYTES: "131072"
+      AEGIS_TAIL_INSPECT_BYTES: "16384"
+      MAX_BODY_BYTES: "10485760"
+      AEGIS_ROUTES: '[{"service":"gotestwaf-target","path_prefix":"/","inline_protect":true,"h2c_upstream":true,"upstreams":[{"id":"target-1","url":"http://target-app:8000"}]}]'
     depends_on:
-      - target-app
+      engine:
+        condition: service_healthy
+      target-app:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/health"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
 
   gotestwaf:
     image: wallarm/gotestwaf:latest
     depends_on:
-      - gateway
+      gateway:
+        condition: service_healthy
     volumes:
       - ./gotestwaf_reports:/app/reports
     command:
       - "--url=http://gateway:8080"
+      - "--graphqlURL=http://gateway:8080/graphql"
+      - "--grpcPort=8080"
+      - "--wafName=AegisOS-v5.0-Go-Edge"
       - "--noEmailReport"
       - "--reportFormat=json"
       - "--reportName=gotestwaf-report"

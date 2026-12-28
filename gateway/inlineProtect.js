@@ -482,32 +482,77 @@ class EdgeRateLimiter {
 }
 
 /**
- * Streaming-safe bounded 128 KB body peek using non-flowing readable + req.unshift()
- * so multi-MB uploads continue streaming byte-for-byte intact to the upstream backend!
+ * Bounded O(1)-RAM 16 KB circular tail buffer for multi-MB streaming uploads.
  */
-function peekRequestBodySafely(req, maxInspectBytes = 131072) {
+class TailRingBuffer {
+  constructor(capacity = 16384) {
+    this.cap = Math.max(1024, Number(capacity) || 16384);
+    this.buf = Buffer.allocUnsafe(this.cap);
+    this.pos = 0;
+    this.filled = false;
+  }
+
+  write(chunk) {
+    if (!chunk || chunk.length === 0) return;
+    const n = chunk.length;
+    if (n >= this.cap) {
+      chunk.copy(this.buf, 0, n - this.cap, n);
+      this.pos = 0;
+      this.filled = true;
+      return;
+    }
+    const first = this.cap - this.pos;
+    if (n <= first) {
+      chunk.copy(this.buf, this.pos, 0, n);
+      this.pos += n;
+      if (this.pos === this.cap) {
+        this.pos = 0;
+        this.filled = true;
+      }
+      return;
+    }
+    chunk.copy(this.buf, this.pos, 0, first);
+    const rem = n - first;
+    chunk.copy(this.buf, 0, first, n);
+    this.pos = rem;
+    this.filled = true;
+  }
+
+  toBuffer() {
+    if (!this.filled) return Buffer.from(this.buf.subarray(0, this.pos));
+    return Buffer.concat([this.buf.subarray(this.pos), this.buf.subarray(0, this.pos)]);
+  }
+}
+
+/**
+ * Streaming-safe bounded Dual-Window (`128 KB head + 16 KB tail`) body peek using non-flowing
+ * readable + req.unshift() so multi-MB uploads stream byte-for-byte intact in O(1) RAM while
+ * payloads <= 144 KB (including 128 KB padded trailing attacks) are inspected synchronously in full!
+ */
+function peekRequestBodySafely(req, maxInspectBytes = 131072, tailInspectBytes = 16384) {
   return new Promise((resolve) => {
     const method = (req.method || 'GET').toUpperCase();
     if (!BODY_METHODS.has(method)) {
-      resolve({ peekedBytes: null, bodyText: '', contentLength: 0, streamConsumed: false });
+      resolve({ peekedBytes: null, bodyText: '', contentLength: 0, streamConsumed: false, tailRing: null });
       return;
     }
     const declaredLen = Number(req.headers['content-length'] || 0);
     const ct = String(req.headers['content-type'] || '').toLowerCase();
     if (isBinaryContentType(ct)) {
-      resolve({ peekedBytes: null, bodyText: '', contentLength: declaredLen, streamConsumed: false });
+      resolve({ peekedBytes: null, bodyText: '', contentLength: declaredLen, streamConsumed: false, tailRing: null });
       return;
     }
     const isMultipart = ct.includes('multipart/form-data');
     if (!isMultipart && !isInspectableTextContentType(ct)) {
-      resolve({ peekedBytes: null, bodyText: '', contentLength: declaredLen, streamConsumed: false });
+      resolve({ peekedBytes: null, bodyText: '', contentLength: declaredLen, streamConsumed: false, tailRing: null });
       return;
     }
     if (req.readableEnded) {
-      resolve({ peekedBytes: null, bodyText: '', contentLength: declaredLen, streamConsumed: true });
+      resolve({ peekedBytes: null, bodyText: '', contentLength: declaredLen, streamConsumed: true, tailRing: null });
       return;
     }
-    const peekLimit = isMultipart ? Math.min(maxInspectBytes, 32768) : maxInspectBytes;
+    const headLimit = isMultipart ? Math.min(maxInspectBytes, 32768) : maxInspectBytes;
+    const syncCap = isMultipart ? headLimit : headLimit + tailInspectBytes;
     const chunks = [];
     let totalBytes = 0;
     let settled = false;
@@ -523,7 +568,9 @@ function peekRequestBodySafely(req, maxInspectBytes = 131072) {
       settled = true;
       cleanup();
       const combined = Buffer.concat(chunks);
-      const preview = combined.subarray(0, peekLimit).toString('utf8');
+      const preview = combined.subarray(0, syncCap).toString('utf8');
+      const tailRing = !streamConsumed && !isMultipart ? new TailRingBuffer(tailInspectBytes) : null;
+      if (tailRing && combined.length > 0) tailRing.write(combined);
       if (!streamConsumed && combined.length > 0 && !req.readableEnded) {
         try {
           req.unshift(combined);
@@ -536,13 +583,14 @@ function peekRequestBodySafely(req, maxInspectBytes = 131072) {
         bodyText: preview,
         contentLength: Math.max(declaredLen || 0, totalBytes),
         streamConsumed,
+        tailRing,
       });
     };
 
     const onReadable = () => {
       if (settled) return;
       while (!settled) {
-        const remaining = peekLimit - totalBytes;
+        const remaining = syncCap - totalBytes;
         if (remaining <= 0) {
           finishUnshift(false);
           return;
@@ -555,7 +603,7 @@ function peekRequestBodySafely(req, maxInspectBytes = 131072) {
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         totalBytes += buf.length;
         chunks.push(buf);
-        if (totalBytes >= peekLimit || (declaredLen > 0 && totalBytes >= declaredLen)) {
+        if (totalBytes >= syncCap || (declaredLen > 0 && totalBytes >= declaredLen)) {
           finishUnshift(false);
           return;
         }
@@ -1094,9 +1142,14 @@ class EdgeServiceProtector {
 
     const sessionId = extractSessionId(req.headers);
     const userAgent = String(req.headers['user-agent'] || '');
+    const contentType = String(req.headers['content-type'] || '');
     const headersPreview = extractInspectableHeaders(req.headers);
     const headerCount = Object.keys(req.headers || {}).length;
-    const { peekedBytes, bodyText, contentLength, streamConsumed } = await peekRequestBodySafely(req, this.maxInspectBytes);
+    const { peekedBytes, bodyText, contentLength, streamConsumed, tailRing } = await peekRequestBodySafely(
+      req,
+      this.maxInspectBytes,
+      16384
+    );
 
     const record = (statusCode, decision, reason = '', ruleId = null, threatScore = 0, mlScore = 0) => {
       const latencyMs = Number(process.hrtime.bigint() - startNs) / 1e6;
@@ -1187,17 +1240,20 @@ class EdgeServiceProtector {
       }
     }
 
-    // 5. Authenticated Engine deep inspection when pre-filter triggers
-    if (this.needsDeepInspect({ path, queryString, bodyText, userAgent, headersPreview })) {
+    // 5. Authenticated Engine deep inspection when pre-filter or GraphQL/gRPC triggers
+    const ctLow = contentType.toLowerCase();
+    const isProtoDeep = ctLow.startsWith('application/grpc') || ctLow.startsWith('application/graphql') || path.toLowerCase().includes('graphql');
+    if (isProtoDeep || this.needsDeepInspect({ path, queryString, bodyText, userAgent, headersPreview })) {
       const verdict = await this.inspectWithEngine({
         client_ip: clientIp,
         session_id: sessionId,
         method,
         path,
         query_string: queryString.slice(0, this.maxInspectBytes),
-        body_preview: bodyText.slice(0, this.maxInspectBytes),
+        body_preview: bodyText.slice(0, this.maxInspectBytes + 16384),
         user_agent: userAgent.slice(0, 512),
         headers_preview: headersPreview,
+        content_type: contentType,
         header_count: headerCount,
         content_length: contentLength,
         replica_id: this.replicaId,
@@ -1265,6 +1321,39 @@ class EdgeServiceProtector {
       cacheUrl: rawUrl,
       peekedBytes,
       streamConsumed,
+      tailRing,
+      inspectStreamingTail: async (tailBuf, totalBytes) => {
+        if (!isAutonomous || !tailBuf || tailBuf.length === 0) return null;
+        const tailText = tailBuf.toString('utf8');
+        const matchedTail = this.matchRules(tailText);
+        if (matchedTail) {
+          return { decision: matchedTail.action === 'honeypot' ? 'HONEYPOT' : 'BLOCKED', rule_id: matchedTail.id, reason: `Trailing payload matched ${matchedTail.name}` };
+        }
+        if (this.needsDeepInspect({ path, queryString: '', bodyText: tailText, userAgent, headersPreview: '' })) {
+          const v = await this.inspectWithEngine({
+            client_ip: clientIp,
+            session_id: sessionId,
+            method,
+            path,
+            query_string: '',
+            body_preview: tailText,
+            user_agent: userAgent.slice(0, 512),
+            headers_preview: headersPreview,
+            content_type: contentType,
+            header_count: headerCount,
+            content_length: totalBytes,
+            replica_id: this.replicaId,
+            service_name: this.serviceName,
+          });
+          if (v && (v.decision === 'BLOCKED' || v.decision === 'HONEYPOT')) {
+            if (v.decision === 'HONEYPOT') {
+              this.trapClient(clientIp, { reason: v.reason || 'Trailing payload threat', honeypotUrl: v.honeypot_url || this.honeypotUrl });
+            }
+            return v;
+          }
+        }
+        return null;
+      },
       recordDone: (statusCode) => record(statusCode, 'NORMAL'),
     };
   }

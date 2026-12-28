@@ -35,6 +35,13 @@ export interface AegisOptions {
   disableBackgroundSync?: boolean;
 }
 
+export interface DbRaspOptions {
+  /** Enable structural SQL injection detection at the database driver sink (default: false) */
+  sqlStructureGuard?: boolean;
+  /** 'monitor' logs telemetry without blocking; 'block' throws AegisRaspError before query executes */
+  mode?: 'monitor' | 'block';
+}
+
 export interface DbInstrumentOptions {
   /** Database driver type: 'postgres' | 'mysql' | 'sqlite' */
   dbType?: 'postgres' | 'mysql' | 'sqlite' | 'other';
@@ -42,6 +49,21 @@ export interface DbInstrumentOptions {
   slowQueryMs?: number;
   /** Optional Aegis middleware handle returned by aegisAutopilot() */
   aegis?: AegisMiddlewareHandle['aegis'];
+  /** Optional callback for query telemetry */
+  onReport?: (event: Record<string, unknown>) => void;
+  /** Opt-in Code-Sink RASP SQL structural guard */
+  rasp?: DbRaspOptions;
+  /** Optional callback for RASP sink events */
+  onRaspEvent?: (event: Record<string, unknown>) => void;
+}
+
+export interface ProcessGuardOptions {
+  mode?: 'monitor' | 'block';
+  allowedBinaries?: string[];
+  disallowedBinaries?: string[];
+  allowShellMetacharacters?: boolean;
+  aegis?: AegisMiddlewareHandle['aegis'];
+  onRaspEvent?: (event: Record<string, unknown>) => void;
 }
 
 import type { RequestHandler } from 'express';
@@ -51,6 +73,7 @@ export interface AegisMiddlewareHandle extends RequestHandler {
     getStats: () => Record<string, unknown>;
     renderPrometheusMetrics: () => string;
     recordDbQuery: (event: Record<string, unknown>) => void;
+    recordRaspEvent: (event: Record<string, unknown>) => void;
     shutdown: () => Promise<void>;
     ruleCache: unknown;
     responseCache: unknown;
@@ -58,8 +81,18 @@ export interface AegisMiddlewareHandle extends RequestHandler {
   };
 }
 
+export class AegisRaspError extends Error {
+  code: string;
+  details: Record<string, unknown>;
+}
+
 export function aegisAutopilot(options?: AegisOptions): AegisMiddlewareHandle;
 export function instrumentDb<T>(client: T, options?: DbInstrumentOptions): T;
+export function analyzeSqlSink(sql: string): Record<string, unknown> | null;
+export function guardProcessSpawn<T extends (...args: any[]) => any>(
+  spawnFn: T,
+  options?: ProcessGuardOptions
+): T;
 export function resolveClientIp(
   remoteAddress: string,
   headers: Record<string, string | string[] | undefined>,

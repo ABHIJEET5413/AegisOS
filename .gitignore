@@ -9,6 +9,8 @@ venv/
 *.egg-info/
 dist/
 build/
+target/
+sdk/java/target/
 
 # Runtime state, databases, learned per-service models
 *.db
@@ -34,3 +36,5 @@ Thumbs.db
 .coverage
 htmlcov/
 benchmarks/gotestwaf_reports/
+benchmarks/unseen_reports/
+benchmarks/.bin/

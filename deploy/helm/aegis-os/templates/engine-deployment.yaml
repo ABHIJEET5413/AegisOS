@@ -72,6 +72,12 @@ spec:
               value: "http://{{ include "aegis-os.fullname" . }}-honeypot.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.honeypot.port }}"
             - name: GATEWAY_CONTROL_URL
               value: "http://{{ include "aegis-os.fullname" . }}-gateway.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.gateway.controlPort }}"
+            - name: AEGIS_READONLY_DEMO
+              value: {{ .Values.engine.readonlyDemo | quote }}
+            - name: AEGIS_LLM_PROVIDER
+              value: {{ .Values.engine.llmProvider | quote }}
+            - name: AEGIS_FEDERATED_EXPORT_ENABLED
+              value: {{ .Values.engine.federatedExportEnabled | quote }}
           volumeMounts:
             - name: config
               mountPath: /etc/aegis

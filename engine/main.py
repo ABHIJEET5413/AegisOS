@@ -21,12 +21,17 @@ if str(ENGINE_ROOT) not in sys.path:
 
 from analyzer import (
     AdaptiveImmunityExtractor,
+    BOLADetector,
     HealthAndPerformanceAnalyzer,
     HeuristicRuleEngine,
+    LLMAdvisor,
+    OpenAPISchemaValidator,
     PerServiceMLManager,
     ThreatFeedManager,
+    build_federated_export,
     extract_literal_hint,
     is_redos_safe,
+    sign_federated_payload,
 )
 from config import EngineConfig, ServiceConfig, load_config
 from executor import DashboardHub, MultiServiceOrchestrator, SdkHub
@@ -42,7 +47,10 @@ from schemas import (
     HoneypotSpecUploadIn,
     InspectRequest,
     InspectResponse,
+    RaspBatchIn,
     RuleCreateIn,
+    SandboxProbeIn,
+    SchemaModeUpdateIn,
     ServicePolicyUpdateIn,
     TelemetryBatchIn,
 )
@@ -114,7 +122,15 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
     orchestrator = MultiServiceOrchestrator(cfg)
     redis_bus = RedisStateBus(cfg.redis_url, cfg.redis_key_prefix)
     alert_dispatcher = AlertDispatcher(cfg.alerting)
-    threat_feeds = ThreatFeedManager(cfg.threat_feeds, cfg.threat_feed_refresh_sec)
+    threat_feeds = ThreatFeedManager(
+        cfg.threat_feeds,
+        cfg.threat_feed_refresh_sec,
+        peer_sources=cfg.peer_feeds,
+        peer_hmac_secret=cfg.federated_hmac_secret,
+    )
+    schema_validator = OpenAPISchemaValidator()
+    bola_detector = BOLADetector(redis_bus=redis_bus)
+    llm_advisor = LLMAdvisor()
 
     planner = DecisionPlanner(
         config=cfg,
@@ -131,6 +147,9 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         metrics=metrics,
         alert_dispatcher=alert_dispatcher,
         threat_feeds=threat_feeds,
+        schema_validator=schema_validator,
+        bola_detector=bola_detector,
+        llm_advisor=llm_advisor,
     )
 
     bg_tasks: list[asyncio.Task[Any]] = []
@@ -191,7 +210,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
     async def lifespan(_app: FastAPI):
         await redis_bus.connect()
         await redis_bus.start_subscriber(planner.handle_redis_sync_event)
-        if cfg.threat_feeds:
+        if cfg.threat_feeds or cfg.peer_feeds:
             await threat_feeds.refresh_all()
             bg_tasks.append(asyncio.create_task(threat_feed_refresh_loop()))
         await orchestrator.bootstrap()
@@ -211,7 +230,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
 
     app = FastAPI(
         title="AegisOS Autonomous MAPE-K Engine",
-        version="4.0.0",
+        version="5.0.0",
         description="Production Multi-Service Autonomous Cyber-Immune & Self-Healing Control Plane",
         lifespan=lifespan,
     )
@@ -239,6 +258,9 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
     app.state.sdk_hub = sdk_hub
     app.state.dashboard_hub = dashboard_hub
     app.state.threat_feeds = threat_feeds
+    app.state.schema_validator = schema_validator
+    app.state.bola_detector = bola_detector
+    app.state.llm_advisor = llm_advisor
 
     # ---- Public Liveness & Observability ----
     @app.get("/health")
@@ -246,12 +268,14 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         return {
             "status": "healthy",
             "service": "aegis-engine",
-            "version": "3.1.0",
+            "version": "5.0.0",
             "environment": cfg.environment,
+            "readonly_demo": cfg.readonly_demo,
             "storage_backend": knowledge.backend,
             "storage_pool": knowledge.pool_stats(),
             "redis_connected": redis_bus.connected,
             "threat_feeds": threat_feeds.stats(),
+            "llm_advisor": llm_advisor.status(),
             "drivers": orchestrator.driver_capabilities(),
             "connected_sdks": sdk_hub.count,
             "active_replicas": orchestrator.healthy_replica_count(),
@@ -267,6 +291,119 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         if not constant_time_equals(body.api_key, cfg.admin_api_key):
             raise HTTPException(status_code=401, detail="Invalid admin API key")
         return auth.issue_admin_jwt(subject="war-room-admin")
+
+    @app.post("/api/v1/auth/sandbox-token")
+    async def sandbox_viewer_token() -> Dict[str, Any]:
+        if not cfg.readonly_demo:
+            raise HTTPException(status_code=404, detail="Sandbox viewer token disabled outside AEGIS_READONLY_DEMO=true")
+        return {**auth.issue_admin_jwt(subject="sandbox-viewer", ttl_seconds=3600), "readonly": True}
+
+    # ---- Envoy HTTP ext_authz Integration (v5.0) ----
+    async def _handle_envoy_ext_authz(request: Request, forwarded_path: str = "") -> Response:
+        raw_orig = request.headers.get("x-envoy-original-path") or (
+            f"/{forwarded_path}" if forwarded_path else "/"
+        )
+        if "?" in raw_orig:
+            target_path, target_qs = raw_orig.split("?", 1)
+        else:
+            target_path = raw_orig if raw_orig.startswith("/") else f"/{raw_orig}"
+            target_qs = request.url.query or ""
+
+        xff = request.headers.get("x-forwarded-for", "")
+        client_ip = (
+            request.headers.get("x-aegis-client-ip")
+            or (xff.split(",")[0].strip() if xff else "")
+            or (request.client.host if request.client else "127.0.0.1")
+        )
+        service_name = request.headers.get("x-aegis-service", "default")
+        raw_body = await request.body()
+        body_preview = raw_body[:131072].decode("utf-8", errors="ignore") if raw_body else ""
+        skip_hdrs = {
+            "host",
+            "connection",
+            "content-length",
+            "content-type",
+            "accept",
+            "accept-encoding",
+            "accept-language",
+            "authorization",
+            "x-aegis-sdk-key",
+            "x-aegis-client-ip",
+            "x-forwarded-for",
+            "user-agent",
+        }
+        hdr_parts = []
+        for hk, hv in request.headers.items():
+            lk = hk.lower()
+            if lk in skip_hdrs or lk.startswith("x-envoy-"):
+                continue
+            hdr_parts.append(f"{lk}:{hv}")
+        headers_preview = " ".join(hdr_parts)[:2048]
+
+        inspect_req = InspectRequest(
+            client_ip=client_ip,
+            session_id=request.headers.get("x-session-id", ""),
+            method=request.method.upper(),
+            path=target_path,
+            query_string=target_qs[:131072],
+            body_preview=body_preview,
+            user_agent=request.headers.get("user-agent", "")[:512],
+            headers_preview=headers_preview,
+            content_type=request.headers.get("content-type", ""),
+            auth_header=request.headers.get("authorization", ""),
+            header_count=len(request.headers),
+            content_length=len(raw_body),
+            replica_id="envoy-ext-authz",
+            service_name=service_name,
+        )
+        verdict = await planner.inspect_request(inspect_req)
+        base_headers = {
+            "X-Aegis-Decision": verdict.decision,
+            "X-Aegis-Service": service_name,
+            "X-Aegis-Rule-Id": verdict.rule_id or "",
+        }
+        if verdict.decision == "ALLOW":
+            base_headers["X-Aegis-Route"] = "upstream"
+            return Response(status_code=200, headers=base_headers)
+        if verdict.decision == "RATE_LIMITED":
+            base_headers["X-Aegis-Route"] = "throttle"
+            base_headers["Retry-After"] = "10"
+            return Response(
+                status_code=429,
+                content=json.dumps({"error": "Too Many Requests", "reason": verdict.reason}),
+                media_type="application/json",
+                headers=base_headers,
+            )
+        base_headers["X-Aegis-Route"] = "honeypot" if verdict.decision == "HONEYPOT" else "block"
+        return Response(
+            status_code=403,
+            content=json.dumps(
+                {
+                    "error": "Forbidden",
+                    "decision": verdict.decision,
+                    "rule_id": verdict.rule_id,
+                    "reason": verdict.reason,
+                }
+            ),
+            media_type="application/json",
+            headers=base_headers,
+        )
+
+    @app.api_route(
+        "/api/v1/ext_authz",
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+        dependencies=[Depends(auth.require_sdk)],
+    )
+    async def envoy_ext_authz_root(request: Request) -> Response:
+        return await _handle_envoy_ext_authz(request, "")
+
+    @app.api_route(
+        "/api/v1/ext_authz/{full_path:path}",
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+        dependencies=[Depends(auth.require_sdk)],
+    )
+    async def envoy_ext_authz_catchall(full_path: str, request: Request) -> Response:
+        return await _handle_envoy_ext_authz(request, full_path)
 
     # ---- SDK Scoped Data & Control Endpoints ----
     @app.post("/api/v1/inspect", dependencies=[Depends(auth.require_sdk)])
@@ -288,6 +425,40 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
     async def ingest_db_telemetry(batch: DbTelemetryBatchIn) -> Dict[str, Any]:
         return await planner.process_db_telemetry(batch)
 
+    @app.post("/api/v1/rasp/events", dependencies=[Depends(auth.require_sdk)])
+    async def ingest_rasp_events(batch: RaspBatchIn) -> Dict[str, Any]:
+        return await planner.process_rasp_batch(batch)
+
+    @app.post("/api/v1/runtime/alerts", dependencies=[Depends(auth.require_sdk_or_admin)])
+    async def ingest_runtime_alert(request: Request) -> Dict[str, Any]:
+        try:
+            payload = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid runtime alert JSON: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=422, detail="Runtime alert payload must be a JSON object")
+        return await planner.process_runtime_alert(payload)
+
+    @app.get("/api/v1/threat-intel/export", dependencies=[Depends(auth.require_sdk_or_admin)])
+    async def export_federated_threat_intel(format: str = "compact") -> Response:
+        if not cfg.federated_export_enabled:
+            raise HTTPException(
+                status_code=403,
+                detail="Federated threat-intel export is disabled (set AEGIS_FEDERATED_EXPORT_ENABLED=true to opt in).",
+            )
+        trapped = await asyncio.to_thread(knowledge.list_trapped_clients, True, None)
+        hp_logs = await asyncio.to_thread(knowledge.list_honeypot_logs, 200, None)
+        bundle = build_federated_export(
+            trapped_clients=trapped,
+            honeypot_logs=hp_logs,
+            fmt=format,
+        )
+        raw_bytes = json.dumps(bundle, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        headers = {"X-Aegis-Federated-Format": format.lower()}
+        if cfg.federated_hmac_secret:
+            headers["X-Aegis-Signature"] = sign_federated_payload(raw_bytes, cfg.federated_hmac_secret)
+        return Response(content=raw_bytes, media_type="application/json", headers=headers)
+
     @app.get("/api/v1/sdk/policy", dependencies=[Depends(auth.require_sdk)])
     async def get_sdk_policy(service_name: str = "default") -> Dict[str, Any]:
         return await asyncio.to_thread(planner.build_sdk_policy, service_name)
@@ -307,7 +478,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         names = sorted(set(cfg.services.keys()) | set(monitor.list_services()))
         return {"services": {n: cfg.get_or_create_service(n).to_dict() for n in names}}
 
-    @app.put("/api/v1/services/{service_name}", dependencies=[Depends(auth.require_admin)])
+    @app.put("/api/v1/services/{service_name}", dependencies=[Depends(auth.require_writable_admin)])
     async def update_service_policy(service_name: str, body: ServicePolicyUpdateIn) -> Dict[str, Any]:
         existing = cfg.get_or_create_service(service_name).to_dict()
         patch = body.model_dump(exclude_none=True)
@@ -318,6 +489,8 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
                 existing[k] = v
         updated_cfg = ServiceConfig.from_dict(service_name, existing)
         cfg.services[service_name] = updated_cfg
+        if schema_validator.has_spec(service_name):
+            schema_validator.set_mode(service_name, updated_cfg.security.schema_mode)
         await asyncio.to_thread(knowledge.upsert_service_config, service_name, updated_cfg.to_dict())
         if "host_match" in patch or "path_prefix" in patch:
             await orchestrator.sync_gateway_upstreams(service_name)
@@ -335,7 +508,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         rules = await asyncio.to_thread(knowledge.list_rules, False, service_name, status)
         return {"rules": rules}
 
-    @app.post("/api/v1/rules", dependencies=[Depends(auth.require_admin)])
+    @app.post("/api/v1/rules", dependencies=[Depends(auth.require_writable_admin)])
     async def create_rule(body: RuleCreateIn) -> Dict[str, Any]:
         safe, reason = is_redos_safe(body.pattern)
         if not safe:
@@ -364,21 +537,21 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         await dashboard_hub.broadcast({"type": "RULE_DEPLOYED", "rule": rule})
         return {"created": True, "rule": rule}
 
-    @app.post("/api/v1/rules/{rule_id}/approve", dependencies=[Depends(auth.require_admin)])
+    @app.post("/api/v1/rules/{rule_id}/approve", dependencies=[Depends(auth.require_writable_admin)])
     async def approve_rule(rule_id: str) -> Dict[str, Any]:
         updated = await planner.approve_or_promote_rule(rule_id)
         if not updated:
             raise HTTPException(status_code=404, detail="Rule not found")
         return {"approved": True, "rule": updated}
 
-    @app.post("/api/v1/rules/{rule_id}/reject", dependencies=[Depends(auth.require_admin)])
+    @app.post("/api/v1/rules/{rule_id}/reject", dependencies=[Depends(auth.require_writable_admin)])
     async def reject_rule(rule_id: str) -> Dict[str, Any]:
         updated = await planner.reject_rule(rule_id)
         if not updated:
             raise HTTPException(status_code=404, detail="Rule not found")
         return {"rejected": True, "rule": updated}
 
-    @app.delete("/api/v1/rules/{rule_id}", dependencies=[Depends(auth.require_admin)])
+    @app.delete("/api/v1/rules/{rule_id}", dependencies=[Depends(auth.require_writable_admin)])
     async def delete_rule(rule_id: str) -> Dict[str, Any]:
         deleted = await asyncio.to_thread(knowledge.delete_rule, rule_id)
         if not deleted:
@@ -387,7 +560,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         await sdk_hub.broadcast({"type": "RULE_REMOVE", "rule_id": rule_id})
         return {"deleted": True, "rule_id": rule_id}
 
-    @app.post("/api/v1/clients/{client_ip}/release", dependencies=[Depends(auth.require_admin)])
+    @app.post("/api/v1/clients/{client_ip}/release", dependencies=[Depends(auth.require_writable_admin)])
     async def release_client(client_ip: str, service_name: Optional[str] = None) -> Dict[str, Any]:
         await asyncio.to_thread(knowledge.release_trapped_client, client_ip, service_name)
         if service_name and service_name != "*":
@@ -412,17 +585,22 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         logs = await asyncio.to_thread(knowledge.list_honeypot_logs, limit, service_name)
         return {"logs": logs}
 
-    @app.post("/api/v1/honeypot/specs/{service_name}", dependencies=[Depends(auth.require_admin)])
-    async def upload_honeypot_spec(service_name: str, body: HoneypotSpecUploadIn) -> Dict[str, Any]:
-        if "paths" not in body.spec or not isinstance(body.spec["paths"], dict):
+    async def _register_openapi_spec(service_name: str, spec: Dict[str, Any], mode: Optional[str] = None) -> Dict[str, Any]:
+        if "paths" not in spec or not isinstance(spec["paths"], dict):
             raise HTTPException(status_code=400, detail="Valid OpenAPI 3.x spec with 'paths' object required")
-        await asyncio.to_thread(knowledge.upsert_honeypot_spec, service_name, body.spec)
+        svc_cfg = cfg.get_or_create_service(service_name)
+        eff_mode = mode if mode in ("off", "monitor", "enforce") else svc_cfg.security.schema_mode
+        route_count = schema_validator.register_spec(service_name, spec, mode=eff_mode)
+        svc_cfg.security.schema_mode = eff_mode
+        await asyncio.to_thread(knowledge.upsert_honeypot_spec, service_name, spec)
+        await asyncio.to_thread(knowledge.upsert_service_config, service_name, svc_cfg.to_dict())
+        planner._invalidate_verdict_cache()
         synced = False
         try:
             async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
                 r = await client.post(
                     f"{cfg.honeypot_url}/_honeypot/specs/{service_name}",
-                    json={"spec": body.spec},
+                    json={"spec": spec},
                     headers={"X-Aegis-Honeypot-Key": cfg.honeypot_api_key},
                 )
                 synced = 200 <= r.status_code < 300
@@ -431,11 +609,113 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         await planner._emit_action(
             service_name=service_name,
             pillar="security",
-            action_type="HONEYPOT_SPEC_UPDATED",
-            summary=f"OpenAPI spec registered for Shadow Honeypot '{service_name}' ({len(body.spec['paths'])} paths, synced={synced})",
+            action_type="OPENAPI_SPEC_REGISTERED",
+            summary=f"OpenAPI spec registered for '{service_name}' ({route_count} paths, schema_mode={eff_mode}, honeypot_synced={synced})",
             severity="info",
         )
-        return {"saved": True, "synced_to_honeypot": synced, "path_count": len(body.spec["paths"])}
+        return {
+            "saved": True,
+            "synced_to_honeypot": synced,
+            "path_count": route_count,
+            "schema_mode": eff_mode,
+        }
+
+    @app.post("/api/v1/honeypot/specs/{service_name}", dependencies=[Depends(auth.require_writable_admin)])
+    async def upload_honeypot_spec(service_name: str, body: HoneypotSpecUploadIn) -> Dict[str, Any]:
+        return await _register_openapi_spec(service_name, body.spec, body.mode)
+
+    @app.post("/api/v1/schemas/{service_name}", dependencies=[Depends(auth.require_writable_admin)])
+    async def upload_openapi_schema(service_name: str, body: HoneypotSpecUploadIn) -> Dict[str, Any]:
+        return await _register_openapi_spec(service_name, body.spec, body.mode)
+
+    @app.put("/api/v1/schemas/{service_name}/mode", dependencies=[Depends(auth.require_writable_admin)])
+    async def set_schema_mode(service_name: str, body: SchemaModeUpdateIn) -> Dict[str, Any]:
+        try:
+            eff_mode = schema_validator.set_mode(service_name, body.mode)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        svc_cfg = cfg.get_or_create_service(service_name)
+        svc_cfg.security.schema_mode = eff_mode
+        await asyncio.to_thread(knowledge.upsert_service_config, service_name, svc_cfg.to_dict())
+        planner._invalidate_verdict_cache()
+        return {"updated": True, "service_name": service_name, "mode": eff_mode}
+
+    @app.get("/api/v1/schemas", dependencies=[Depends(auth.require_admin)])
+    async def list_schemas(limit: int = 50, service_name: Optional[str] = None) -> Dict[str, Any]:
+        violations = await asyncio.to_thread(knowledge.list_schema_violations, limit, service_name)
+        return {"schemas": schema_validator.list_services(), "violations": violations}
+
+    @app.get("/api/v1/bola/alerts", dependencies=[Depends(auth.require_admin)])
+    async def get_bola_alerts(limit: int = 50, service_name: Optional[str] = None) -> Dict[str, Any]:
+        alerts = await asyncio.to_thread(knowledge.list_bola_alerts, limit, service_name)
+        return {"alerts": alerts, "stats": bola_detector.get_stats()}
+
+    @app.get("/api/v1/runtime/alerts", dependencies=[Depends(auth.require_admin)])
+    async def get_runtime_alerts(limit: int = 50, service_name: Optional[str] = None) -> Dict[str, Any]:
+        alerts = await asyncio.to_thread(knowledge.list_runtime_alerts, limit, service_name)
+        return {"alerts": alerts}
+
+    @app.get("/api/v1/rasp/events", dependencies=[Depends(auth.require_admin)])
+    async def get_rasp_events(limit: int = 50, service_name: Optional[str] = None) -> Dict[str, Any]:
+        events = await asyncio.to_thread(knowledge.list_rasp_events, limit, service_name)
+        return {"events": events}
+
+    @app.get("/api/v1/llm/status", dependencies=[Depends(auth.require_admin)])
+    async def get_llm_status() -> Dict[str, Any]:
+        return llm_advisor.status()
+
+    @app.post("/api/v1/incidents/{incident_id}/postmortem", dependencies=[Depends(auth.require_writable_admin)])
+    async def generate_incident_postmortem(incident_id: int) -> Dict[str, Any]:
+        res = await planner.generate_incident_postmortem(incident_id)
+        if res is None:
+            raise HTTPException(status_code=404, detail="Incident not found")
+        return res
+
+    @app.post("/api/v1/incidents/{incident_id}/suggest-rule", dependencies=[Depends(auth.require_writable_admin)])
+    async def suggest_incident_rule(incident_id: int) -> Dict[str, Any]:
+        res = await planner.suggest_incident_rule(incident_id)
+        if res is None:
+            raise HTTPException(status_code=404, detail="Incident not found")
+        return res
+
+    @app.post("/api/v1/sandbox/probe", dependencies=[Depends(auth.require_admin)])
+    async def run_sandbox_probe(body: SandboxProbeIn) -> Dict[str, Any]:
+        """Safe read-only probe simulator (evaluates Layer 1 rules + tokenizer + protocol parser without trapping IP)."""
+        from analyzer import prepare_request as _prep
+
+        prep = _prep(
+            method=body.method,
+            path=body.path,
+            query_string=body.query_string,
+            body_preview=body.body_preview[:32768],
+            content_type=body.content_type,
+        )
+        hit = rule_engine.evaluate(
+            body.method,
+            body.path,
+            body.query_string,
+            body.body_preview[:32768],
+            service_name=body.service_name,
+            prepared=prep,
+        )
+        schema_res = schema_validator.validate(
+            service_name=body.service_name,
+            method=body.method,
+            path=body.path,
+            query_string=body.query_string,
+            body_preview=body.body_preview[:32768],
+            content_type=body.content_type,
+        )
+        return {
+            "simulated": True,
+            "decision": ("BLOCKED" if hit.action == "block" else "HONEYPOT") if hit else "ALLOW",
+            "rule_id": hit.rule_id if hit else None,
+            "rule_name": hit.rule_name if hit else None,
+            "attack_type": hit.attack_type if hit else "",
+            "score": hit.score if hit else 0.0,
+            "protocol": prep.protocol_result.protocol if prep.protocol_result else "http",
+            "schema": schema_res.to_dict() if schema_res else None,
+        }
 
     @app.get("/api/v1/incidents", dependencies=[Depends(auth.require_admin)])
     async def get_incidents(limit: int = 50, service_name: Optional[str] = None) -> Dict[str, Any]:
@@ -472,7 +752,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         )
         return model.get_status()
 
-    @app.post("/api/v1/ml/{service_name}/retrain", dependencies=[Depends(auth.require_admin)])
+    @app.post("/api/v1/ml/{service_name}/retrain", dependencies=[Depends(auth.require_writable_admin)])
     async def retrain_service_ml(service_name: str, mode: Optional[str] = None) -> Dict[str, Any]:
         svc_cfg = cfg.get_or_create_service(service_name)
         try:

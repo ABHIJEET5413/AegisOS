@@ -1,12 +1,12 @@
 FROM python:3.12-slim
 
 LABEL org.opencontainers.image.title="AegisOS Autonomous Engine" \
-      org.opencontainers.image.description="Autonomous MAPE-K cyber-immune & self-healing control plane (36 OWASP rules, O(n) SQLi/XSS tokenizer, 22-feature pure IsolationForest ML, open threat feeds, Docker/K8s/Webhook orchestrators)" \
+      org.opencontainers.image.description="Autonomous MAPE-K cyber-immune & self-healing control plane (v5.0: Envoy ext_authz, OpenAPI positive-security, BOLA/GraphQL/gRPC guards, eBPF bridge, 22-feature pure IsolationForest ML, Docker/K8s/Webhook orchestrators)" \
       org.opencontainers.image.url="https://abhijeet5413.github.io/AegisOS/" \
       org.opencontainers.image.source="https://github.com/ABHIJEET5413/AegisOS" \
       org.opencontainers.image.documentation="https://abhijeet5413.github.io/AegisOS/architecture/" \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.version="4.0.0"
+      org.opencontainers.image.version="5.0.0"
 
 WORKDIR /app
 

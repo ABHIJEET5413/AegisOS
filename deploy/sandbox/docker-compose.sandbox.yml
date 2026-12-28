@@ -1,0 +1,108 @@
+name: aegis-sandbox
+
+networks:
+  sandbox-net:
+    driver: bridge
+
+services:
+  # Safe, stateless echo upstream for public sandbox visitors (zero secrets, zero DB)
+  sandbox-upstream:
+    image: node:22-alpine
+    restart: unless-stopped
+    command:
+      - node
+      - -e
+      - |
+        const http = require('node:http');
+        http.createServer((req, res) => {
+          let body = '';
+          req.on('data', (c) => { if (body.length < 4096) body += c; });
+          req.on('end', () => {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ status: 'ok', service: 'sandbox-api', method: req.method, path: req.url, echoed_bytes: body.length }));
+          });
+        }).listen(8000, '0.0.0.0');
+    networks:
+      - sandbox-net
+
+  engine:
+    build:
+      context: ../..
+      dockerfile: engine/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+    environment:
+      - AEGIS_ENV=production
+      - ENGINE_PORT=9000
+      - AEGIS_READONLY_DEMO=true
+      - AEGIS_SDK_API_KEY=${AEGIS_SDK_API_KEY:-sandbox-sdk-key-change-me}
+      - AEGIS_ADMIN_API_KEY=${AEGIS_ADMIN_API_KEY:-sandbox-admin-key-change-me}
+      - AEGIS_HONEYPOT_API_KEY=${AEGIS_HONEYPOT_API_KEY:-sandbox-hp-key-change-me}
+      - AEGIS_GATEWAY_CONTROL_TOKEN=${AEGIS_GATEWAY_CONTROL_TOKEN:-sandbox-gw-token-change-me}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3001}
+      - AEGIS_HONEYPOT_URL=http://honeypot:5000
+      - GATEWAY_CONTROL_URL=http://gateway:8081
+    networks:
+      - sandbox-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  honeypot:
+    build:
+      context: ../..
+      dockerfile: honeypot/Dockerfile
+    restart: unless-stopped
+    environment:
+      - AEGIS_ENV=production
+      - HONEYPOT_PORT=5000
+      - AEGIS_ENGINE_URL=http://engine:9000
+      - AEGIS_HONEYPOT_API_KEY=${AEGIS_HONEYPOT_API_KEY:-sandbox-hp-key-change-me}
+    networks:
+      - sandbox-net
+    depends_on:
+      engine:
+        condition: service_healthy
+
+  gateway:
+    build:
+      context: ../..
+      dockerfile: gateway-go/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - AEGIS_ENV=production
+      - GATEWAY_PORT=8080
+      - GATEWAY_CONTROL_PORT=8081
+      - GATEWAY_CONTROL_HOST=0.0.0.0
+      - AEGIS_GATEWAY_CONTROL_TOKEN=${AEGIS_GATEWAY_CONTROL_TOKEN:-sandbox-gw-token-change-me}
+      - UPSTREAM_URL=http://sandbox-upstream:8000
+      - GATEWAY_INLINE_PROTECT=true
+      - AEGIS_SERVICE_NAME=sandbox-api
+      - AEGIS_ENGINE_URL=http://engine:9000
+      - AEGIS_HONEYPOT_URL=http://honeypot:5000
+      - AEGIS_SDK_API_KEY=${AEGIS_SDK_API_KEY:-sandbox-sdk-key-change-me}
+    networks:
+      - sandbox-net
+    depends_on:
+      engine:
+        condition: service_healthy
+      sandbox-upstream:
+        condition: service_started
+
+  dashboard:
+    build:
+      context: ../..
+      dockerfile: dashboard/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    networks:
+      - sandbox-net
+    depends_on:
+      engine:
+        condition: service_healthy

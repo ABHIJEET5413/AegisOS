@@ -26,6 +26,7 @@ class TelemetryBatcher {
 
     this.queue = [];
     this.dbQueue = [];
+    this.raspQueue = [];
     this.flushing = false;
     this.droppedEvents = 0;
     this.sentEvents = 0;
@@ -65,13 +66,22 @@ class TelemetryBatcher {
     this.dbQueue.push(event);
   }
 
+  enqueueRaspEvent(event) {
+    if (!this.enabled) return;
+    if (this.raspQueue.length >= this.maxQueueSize) {
+      this.raspQueue.shift();
+    }
+    this.raspQueue.push(event);
+  }
+
   async flush(hostMetrics = null) {
     if (!this.enabled || this.flushing) return;
-    if (this.queue.length === 0 && this.dbQueue.length === 0 && !hostMetrics) return;
+    if (this.queue.length === 0 && this.dbQueue.length === 0 && this.raspQueue.length === 0 && !hostMetrics) return;
 
     this.flushing = true;
     const batch = this.queue.splice(0, this.maxBatchSize);
     const dbBatch = this.dbQueue.splice(0, this.maxBatchSize);
+    const raspBatch = this.raspQueue.splice(0, this.maxBatchSize);
     try {
       if (batch.length > 0 || hostMetrics) {
         const controller = new AbortController();
@@ -106,6 +116,26 @@ class TelemetryBatcher {
               service_name: this.serviceName,
               replica_id: this.replicaId,
               queries: dbBatch,
+            }),
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+
+      if (raspBatch.length > 0) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 1500);
+        try {
+          await fetch(`${this.engineUrl}/api/v1/rasp/events`, {
+            method: 'POST',
+            headers: this._authHeaders(),
+            body: JSON.stringify({
+              service_name: this.serviceName,
+              replica_id: this.replicaId,
+              sdk: 'node',
+              events: raspBatch,
             }),
             signal: controller.signal,
           });

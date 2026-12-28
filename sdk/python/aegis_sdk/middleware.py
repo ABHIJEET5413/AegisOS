@@ -102,6 +102,7 @@ class AegisMiddleware:
 
         self._telemetry_queue: Deque[Dict[str, Any]] = deque(maxlen=1000)
         self._db_queue: Deque[Dict[str, Any]] = deque(maxlen=1000)
+        self._rasp_queue: Deque[Dict[str, Any]] = deque(maxlen=1000)
         self._http_client: Optional[httpx.AsyncClient] = None
         self._bg_started = False
         self._bg_tasks: List[asyncio.Task[Any]] = []
@@ -116,6 +117,10 @@ class AegisMiddleware:
     def record_db_query(self, event: Dict[str, Any]) -> None:
         if self.bg_enabled:
             self._db_queue.append(event)
+
+    def record_rasp_event(self, event: Dict[str, Any]) -> None:
+        if self.bg_enabled:
+            self._rasp_queue.append(event)
 
     def _auth_headers(self) -> Dict[str, str]:
         h: Dict[str, str] = {}
@@ -197,6 +202,9 @@ class AegisMiddleware:
             db_batch: List[Dict[str, Any]] = []
             while self._db_queue and len(db_batch) < 40:
                 db_batch.append(self._db_queue.popleft())
+            rasp_batch: List[Dict[str, Any]] = []
+            while self._rasp_queue and len(rasp_batch) < 40:
+                rasp_batch.append(self._rasp_queue.popleft())
 
             client = self._get_http()
             if batch:
@@ -224,6 +232,21 @@ class AegisMiddleware:
                             "service_name": self.service_name,
                             "replica_id": self.replica_id,
                             "queries": db_batch,
+                        },
+                        timeout=1.5,
+                    )
+                except Exception:
+                    pass
+            if rasp_batch:
+                try:
+                    await client.post(
+                        f"{self.engine_url}/api/v1/rasp/events",
+                        headers=self._auth_headers(),
+                        json={
+                            "service_name": self.service_name,
+                            "replica_id": self.replica_id,
+                            "sdk": "python",
+                            "events": rasp_batch,
                         },
                         timeout=1.5,
                     )
@@ -468,7 +491,7 @@ class AegisMiddleware:
                 200,
                 {
                     "sdk": "aegis-sdk-python",
-                    "version": "4.0.0",
+                    "version": "5.0.0",
                     "mode": self.mode,
                     "service_name": self.service_name,
                     "replica_id": self.replica_id,
@@ -525,7 +548,9 @@ class AegisMiddleware:
                 )
             )
             is_multipart = "multipart/form-data" in content_type
-            peek_limit = min(self.max_inspect_bytes, 32768) if is_multipart else self.max_inspect_bytes
+            head_limit = min(self.max_inspect_bytes, 32768) if is_multipart else self.max_inspect_bytes
+            tail_limit = 0 if is_multipart else 16384
+            peek_limit = head_limit + tail_limit
             inspect_chunks: List[bytes] = []
             inspected_bytes = 0
             if not is_binary:
@@ -673,9 +698,10 @@ class AegisMiddleware:
                     "method": method,
                     "path": path,
                     "query_string": query_string[: self.max_inspect_bytes],
-                    "body_preview": body_text[: self.max_inspect_bytes],
+                    "body_preview": body_text[: self.max_inspect_bytes + 16384],
                     "user_agent": user_agent[:512],
                     "headers_preview": headers_preview,
+                    "content_type": headers.get("content-type", ""),
                     "header_count": header_count,
                     "content_length": eff_content_len,
                     "replica_id": self.replica_id,

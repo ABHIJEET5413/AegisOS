@@ -1,0 +1,13 @@
+# Sample Falco Sidekick Helm values for forwarding eBPF kernel alerts to AegisOS Engine
+# Usage:
+#   helm upgrade --install falcosidekick falcosecurity/falcosidekick \
+#     -n falco -f deploy/kubernetes/falco-sidekick-values.yaml \
+#     --set config.webhook.customheaders="X-Aegis-SDK-Key:<YOUR_AEGIS_SDK_API_KEY>"
+
+config:
+  webhook:
+    address: "http://aegis-os-engine.aegis-system.svc.cluster.local:9000/api/v1/runtime/alerts"
+    minimumpriority: "warning"
+    checkcert: false
+    # Inject your scoped AEGIS_SDK_API_KEY via Kubernetes Secret / --set
+    customheaders: "X-Aegis-SDK-Key:REPLACE_WITH_AEGIS_SDK_API_KEY"

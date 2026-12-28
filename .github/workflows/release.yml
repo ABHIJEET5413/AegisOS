@@ -26,6 +26,8 @@ jobs:
             file: engine/Dockerfile
           - name: gateway
             file: gateway/Dockerfile
+          - name: gateway-go
+            file: gateway-go/Dockerfile
           - name: honeypot
             file: honeypot/Dockerfile
           - name: dashboard

@@ -1,4 +1,4 @@
-FROM node:22-alpine AS builder
+FROM --platform=$BUILDPLATFORM node:22-alpine AS builder
 WORKDIR /app
 COPY dashboard/package.json ./
 RUN npm install --no-audit --no-fund
@@ -8,12 +8,12 @@ RUN npm run build
 FROM nginx:1.27-alpine
 
 LABEL org.opencontainers.image.title="AegisOS War Room Dashboard" \
-      org.opencontainers.image.description="Authenticated real-time React + TypeScript + WebSocket War Room control plane UI for AegisOS" \
+      org.opencontainers.image.description="Authenticated real-time React + TypeScript + WebSocket War Room control plane UI for AegisOS v5.0" \
       org.opencontainers.image.url="https://abhijeet5413.github.io/AegisOS/" \
       org.opencontainers.image.source="https://github.com/ABHIJEET5413/AegisOS" \
       org.opencontainers.image.documentation="https://abhijeet5413.github.io/AegisOS/" \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.version="4.0.0"
+      org.opencontainers.image.version="5.0.0"
 
 COPY dashboard/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /app/dist /usr/share/nginx/html

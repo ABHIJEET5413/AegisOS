@@ -17,6 +17,8 @@ class InspectRequest(BaseModel):
     body_preview: str = ""
     user_agent: str = ""
     headers_preview: str = ""
+    content_type: str = ""
+    auth_header: str = ""
     header_count: int = 0
     content_length: int = 0
     replica_id: str = "unknown"
@@ -45,6 +47,8 @@ class TrafficEventIn(BaseModel):
     body_preview: str = ""
     user_agent: str = ""
     headers_preview: str = ""
+    content_type: str = ""
+    auth_header: str = ""
     header_count: int = 0
     content_length: int = 0
     status_code: int = 200
@@ -109,6 +113,24 @@ class DbTelemetryBatchIn(BaseModel):
     queries: List[DbQueryEventIn] = Field(default_factory=list)
 
 
+class RaspEventIn(BaseModel):
+    sink_type: str = "sql"  # sql | process_spawn
+    mode: str = "monitor"  # monitor | block
+    blocked: bool = False
+    anomaly_type: str = ""
+    fingerprint: str = ""
+    reason: str = ""
+    severity: str = "high"
+    timestamp: Optional[float] = None
+
+
+class RaspBatchIn(BaseModel):
+    service_name: str = "default"
+    replica_id: str = "unknown"
+    sdk: str = "node"
+    events: List[RaspEventIn] = Field(default_factory=list)
+
+
 class HoneypotEventIn(BaseModel):
     service_name: str = "default"
     client_ip: str = "127.0.0.1"
@@ -122,6 +144,8 @@ class HoneypotEventIn(BaseModel):
     fake_response_summary: str = ""
     canary_token_issued: str = ""
     canary_exfiltration_detected: bool = False
+    session_turn: int = 1
+    session_timeline: List[Dict[str, Any]] = Field(default_factory=list)
     timestamp: Optional[float] = None
 
 
@@ -133,7 +157,7 @@ class RuleCreateIn(BaseModel):
     action: str = "block"  # block | honeypot | rate_limit
     severity: str = "high"
     source: str = "manual"
-    status: str = "active"  # active | shadow | pending_approval
+    status: str = "active"  # active | shadow | pending_approval | pending_review
 
 
 class ServicePolicyUpdateIn(BaseModel):
@@ -158,3 +182,17 @@ class ServicePolicyUpdateIn(BaseModel):
 
 class HoneypotSpecUploadIn(BaseModel):
     spec: Dict[str, Any]
+    mode: Optional[str] = None  # optional OpenAPI schema validation mode: off | monitor | enforce
+
+
+class SchemaModeUpdateIn(BaseModel):
+    mode: str  # off | monitor | enforce
+
+
+class SandboxProbeIn(BaseModel):
+    method: str = "GET"
+    path: str = "/api/v1/items"
+    query_string: str = ""
+    body_preview: str = ""
+    content_type: str = "application/json"
+    service_name: str = "sandbox"

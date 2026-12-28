@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """
-One-Command External Standard WAF Benchmark Runner (wallarm/gotestwaf) for AegisOS v3.1.
+One-Command Full-Protocol External Standard WAF Benchmark Runner (wallarm/gotestwaf) for AegisOS v5.0.
 
-Stands up a live AegisOS stack (Engine in per-payload block mode + Node SDK-protected HTTP app
-+ Streaming Gateway) and runs the real open-source `wallarm/gotestwaf` Docker container against it.
+Stands up a live full-protocol AegisOS v5.0 stack:
+  - Authenticated AegisOS Engine v5.0 (per-payload block mode + GraphQL introspection guard)
+  - Multi-protocol REST + GraphQL + HTTP/2 h2c gRPC backend target (zero SDK edits)
+  - AegisOS Go Edge Gateway (gateway-go) in Zero-Code Edge Protection mode (h2c + 128 KB head + 16 KB tail peek)
+  - Unmodified `wallarm/gotestwaf:latest` container probing REST, SOAP, XMLRPC, GraphQL, gRPC & false-positive corpora
 
-Saves the unmodified GoTestWAF JSON report + formatted scorecard to `benchmarks/gotestwaf_scorecard.md`
-so `benchmarks/run_benchmarks.py` embeds the exact unmodified results in `docs/BENCHMARKS.md`.
+Compiles `gateway-go` and `benchmarks/gotestwaf_target` via native `go` if available, or via
+`golang:1.22` Docker image (zero Docker Hub pulls required when `golang:1.22` is cached).
+Saves the unmodified GoTestWAF JSON report + formatted scorecard to `benchmarks/gotestwaf_scorecard.md`.
 
 Usage:
     python benchmarks/run_gotestwaf.py
@@ -15,6 +19,9 @@ from __future__ import annotations
 
 import json
 import os
+import platform
+import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -27,9 +34,10 @@ import httpx
 
 ROOT = Path(__file__).resolve().parent.parent
 ENGINE_ROOT = ROOT / "engine"
-GATEWAY_ROOT = ROOT / "gateway"
+BIN_DIR = ROOT / "benchmarks" / ".bin"
 SCORECARD_MD = ROOT / "benchmarks" / "gotestwaf_scorecard.md"
 REPORT_DIR = ROOT / "benchmarks" / "gotestwaf_reports"
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def _clean_env(extra: Dict[str, str]) -> Dict[str, str]:
@@ -46,7 +54,7 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def _wait_http(url: str, timeout: float = 20.0) -> None:
+def _wait_http(url: str, timeout: float = 25.0) -> None:
     deadline = time.time() + timeout
     with httpx.Client(trust_env=False, timeout=2.0) as c:
         while time.time() < deadline:
@@ -59,12 +67,66 @@ def _wait_http(url: str, timeout: float = 20.0) -> None:
     raise RuntimeError(f"Timed out waiting for {url}")
 
 
+def ensure_go_binaries() -> tuple[Path, Path]:
+    """Builds host-native `aegis-gateway` and `bench-target` binaries via local `go` or `golang:1.22` Docker."""
+    BIN_DIR.mkdir(parents=True, exist_ok=True)
+    is_win = platform.system().lower().startswith("win")
+    ext = ".exe" if is_win else ""
+    gw_bin = BIN_DIR / f"aegis-gateway{ext}"
+    tgt_bin = BIN_DIR / f"bench-target{ext}"
+
+    goos = "windows" if is_win else ("darwin" if platform.system().lower() == "darwin" else "linux")
+    mach = platform.machine().lower()
+    goarch = "arm64" if mach in ("arm64", "aarch64") else "amd64"
+
+    if shutil.which("go"):
+        subprocess.run(
+            ["go", "build", "-o", str(gw_bin), "./cmd/aegis-gateway"],
+            cwd=str(ROOT / "gateway-go"),
+            check=True,
+        )
+        subprocess.run(
+            ["go", "build", "-o", str(tgt_bin), "../benchmarks/gotestwaf_target/main.go"],
+            cwd=str(ROOT / "gateway-go"),
+            check=True,
+        )
+        return gw_bin, tgt_bin
+
+    # Cross-compile cleanly inside golang:1.22 Docker container
+    root_mount = str(ROOT.resolve()).replace("\\", "/")
+    cmd = [
+        "docker",
+        "run",
+        "--rm",
+        "-v",
+        f"{root_mount}:/work",
+        "-v",
+        "aegis-gomod:/go/pkg/mod",
+        "-w",
+        "/work/gateway-go",
+        "-e",
+        f"GOOS={goos}",
+        "-e",
+        f"GOARCH={goarch}",
+        "-e",
+        "CGO_ENABLED=0",
+        "golang:1.22",
+        "sh",
+        "-c",
+        f"go build -o /work/benchmarks/.bin/aegis-gateway{ext} ./cmd/aegis-gateway && "
+        f"go build -o /work/benchmarks/.bin/bench-target{ext} /work/benchmarks/gotestwaf_target/main.go",
+    ]
+    print(f"[gotestwaf] Building native {goos}/{goarch} binaries for gateway-go + multi-protocol target...", flush=True)
+    subprocess.run(cmd, check=True, timeout=180)
+    return gw_bin, tgt_bin
+
+
 def _extract_gotestwaf_markdown(raw_stdout: str, report_json_path: Path | None) -> str:
     """Builds a completely unmodified Markdown section directly from GoTestWAF's JSON & CLI output."""
     lines: List[str] = [
-        "## 5. External Open-Source WAF Benchmark (`wallarm/gotestwaf` — Unmodified Live Output)",
+        "## 5. External Open-Source WAF Benchmark (`wallarm/gotestwaf` — Unmodified Full-Protocol Live Output)",
         "",
-        "> Executed live against **AegisOS v4.0** (Streaming Gateway → `aegis-sdk-node` → Authenticated Engine with `AEGIS_DEFAULT_RULE_ACTION=block` so every malicious and false-positive probe is scored strictly per-payload with zero IP-level banning).",
+        "> Executed live against **AegisOS v5.0** (**Go Edge Gateway `gateway-go`** in Zero-Code Edge Protection mode with HTTP/2 `h2c` + dual-window 128 KB head / 16 KB tail peek -> Authenticated Engine v5.0 in per-payload `block` mode -> Multi-Protocol REST + GraphQL + gRPC target).",
         "",
     ]
 
@@ -81,14 +143,13 @@ def _extract_gotestwaf_markdown(raw_stdout: str, report_json_path: Path | None) 
         except Exception:
             pass
 
-    # Strip transient carriage-return progress bar lines while preserving the exact unmodified GoTestWAF tables & summary
     kept_lines: List[str] = []
-    for ln in raw_stdout.replace("\r", "\n").splitlines():
-        if ln.lstrip().startswith("Sending requests...") or "% [" in ln:
+    for raw_ln in ANSI_RE.sub("", raw_stdout).replace("\r", "\n").splitlines():
+        if raw_ln.lstrip().startswith("Sending requests...") or "% [" in raw_ln:
             continue
-        if not ln.strip() and kept_lines and not kept_lines[-1].strip():
+        if not raw_ln.strip() and kept_lines and not kept_lines[-1].strip():
             continue
-        kept_lines.append(ln)
+        kept_lines.append(raw_ln)
     clean_out = "\n".join(kept_lines).strip()
     lines.append("```text")
     lines.append(clean_out)
@@ -105,15 +166,12 @@ def main() -> int:
         except Exception:
             pass
 
-    # Ensure Docker is reachable
     docker_ok = subprocess.run(["docker", "info"], capture_output=True, text=True)
     if docker_ok.returncode != 0:
-        print("[gotestwaf] Docker daemon is not running. Attempting `docker desktop start`...")
-        subprocess.run(["docker", "desktop", "start", "--timeout", "90"], check=False)
-        docker_ok = subprocess.run(["docker", "info"], capture_output=True, text=True)
-        if docker_ok.returncode != 0:
-            print("[gotestwaf] ERROR: Docker is unavailable. Start Docker and re-run.", file=sys.stderr)
-            return 1
+        print("[gotestwaf] ERROR: Docker is unavailable. Start Docker and re-run.", file=sys.stderr)
+        return 1
+
+    gw_bin, tgt_bin = ensure_go_binaries()
 
     eng_port = _free_port()
     app_port = _free_port()
@@ -125,35 +183,8 @@ def main() -> int:
     hp_key = "gtw-live-hp-key-03"
     gw_token = "gtw-live-gw-token-04"
 
-    target_script = r"""
-const express = require('express');
-const { aegisAutopilot } = require('./sdk/node');
-const app = express();
-app.use(aegisAutopilot({
-  engineUrl: process.env.AEGIS_ENGINE_URL,
-  apiKey: process.env.AEGIS_SDK_API_KEY,
-  serviceName: 'gotestwaf-target',
-  replicaId: 'gtw-1',
-  mode: 'autonomous',
-  trustProxy: true,
-  trustedProxies: ['127.0.0.1/32', '::1/128', '172.16.0.0/12', '192.168.0.0/16', '10.0.0.0/8'],
-  defaultRateLimitRpm: 100000,
-  inspectTimeoutMs: 500,
-  maxInspectBytes: 131072,
-}));
-app.get('/health', (_req, res) => res.json({ status: 'ok' }));
-app.use((req, res) => {
-  res.status(200).json({ ok: true, method: req.method, path: req.path });
-});
-app.listen(Number(process.env.TARGET_PORT), '0.0.0.0', () => {
-  console.log('target ready on :' + process.env.TARGET_PORT);
-});
-"""
-
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         tmp_path = Path(tmp)
-        # Configure high scraper threshold for single-IP WAF scanner benchmarking so all 822 payloads
-        # are scored strictly per-payload (403 vs 200) instead of being HTTP 429 rate-limited by Pillar 4b.
         cfg_yaml = tmp_path / "aegis_gotestwaf.yaml"
         cfg_yaml.write_text(
             "environment: production\n"
@@ -163,13 +194,18 @@ app.listen(Number(process.env.TARGET_PORT), '0.0.0.0', () => {
             "    security:\n"
             "      default_action: block\n"
             "      ml_mode: learning\n"
+            "      bola_enabled: false\n"
+            "      graphql_block_introspection: true\n"
+            "      graphql_max_depth: 6\n"
+            "      graphql_max_aliases: 10\n"
+            "      graphql_max_batch_size: 5\n"
             "    performance:\n"
             "      scraper_rps_threshold: 100000\n",
             encoding="utf-8",
         )
         procs: List[subprocess.Popen[Any]] = []
         try:
-            print(f"[gotestwaf] Starting AegisOS Engine on :{eng_port} (per-payload block mode)...")
+            print(f"[gotestwaf] Starting AegisOS Engine v5.0 on :{eng_port}...", flush=True)
             p_eng = subprocess.Popen(
                 [sys.executable, str(ENGINE_ROOT / "main.py")],
                 cwd=str(ENGINE_ROOT),
@@ -195,45 +231,56 @@ app.listen(Number(process.env.TARGET_PORT), '0.0.0.0', () => {
             procs.append(p_eng)
             _wait_http(f"http://127.0.0.1:{eng_port}/health")
 
-            print(f"[gotestwaf] Starting AegisOS-protected Express target on :{app_port}...")
+            print(f"[gotestwaf] Starting multi-protocol REST + GraphQL + gRPC (h2c) target on :{app_port}...", flush=True)
             p_app = subprocess.Popen(
-                ["node", "-e", target_script],
-                cwd=str(ROOT),
-                env=_clean_env(
-                    {
-                        "NODE_PATH": str(ROOT / "honeypot" / "node_modules"),
-                        "TARGET_PORT": str(app_port),
-                        "AEGIS_ENGINE_URL": f"http://127.0.0.1:{eng_port}",
-                        "AEGIS_SDK_API_KEY": sdk_key,
-                    }
-                ),
+                [str(tgt_bin)],
+                env=_clean_env({"TARGET_PORT": str(app_port)}),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
             procs.append(p_app)
             _wait_http(f"http://127.0.0.1:{app_port}/health")
 
-            print(f"[gotestwaf] Starting AegisOS Streaming Gateway on 0.0.0.0:{gw_port}...")
+            routes_json = json.dumps(
+                [
+                    {
+                        "service": "gotestwaf-target",
+                        "path_prefix": "/",
+                        "inline_protect": True,
+                        "h2c_upstream": True,
+                        "upstreams": [{"id": "target-1", "url": f"http://127.0.0.1:{app_port}"}],
+                    }
+                ]
+            )
+            print(f"[gotestwaf] Starting AegisOS Go Edge Gateway (gateway-go) on 0.0.0.0:{gw_port}...", flush=True)
             p_gw = subprocess.Popen(
-                ["node", str(GATEWAY_ROOT / "server.js")],
-                cwd=str(GATEWAY_ROOT),
+                [str(gw_bin)],
                 env=_clean_env(
                     {
+                        "AEGIS_ENV": "production",
                         "GATEWAY_HOST": "0.0.0.0",
                         "GATEWAY_PORT": str(gw_port),
                         "GATEWAY_CONTROL_HOST": "127.0.0.1",
                         "GATEWAY_CONTROL_PORT": str(gw_ctrl_port),
                         "AEGIS_GATEWAY_CONTROL_TOKEN": gw_token,
-                        "INITIAL_UPSTREAMS": f"http://127.0.0.1:{app_port}",
+                        "AEGIS_ENGINE_URL": f"http://127.0.0.1:{eng_port}",
+                        "AEGIS_SDK_API_KEY": sdk_key,
+                        "GATEWAY_INLINE_PROTECT": "true",
+                        "AEGIS_ENABLE_H2C": "true",
+                        "AEGIS_INSPECT_TIMEOUT_MS": "500",
+                        "AEGIS_RATE_LIMIT_RPM": "100000",
+                        "AEGIS_MAX_INSPECT_BYTES": "131072",
+                        "AEGIS_TAIL_INSPECT_BYTES": "16384",
+                        "MAX_BODY_BYTES": "10485760",
+                        "AEGIS_ROUTES": routes_json,
                     }
                 ),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
             procs.append(p_gw)
-            _wait_http(f"http://127.0.0.1:{gw_port}/health")
+            _wait_http(f"http://127.0.0.1:{gw_ctrl_port}/health")
 
-            # Run official wallarm/gotestwaf container against host.docker.internal:<gw_port>
             mount_reports = str(REPORT_DIR.resolve()).replace("\\", "/")
             cmd = [
                 "docker",
@@ -244,21 +291,23 @@ app.listen(Number(process.env.TARGET_PORT), '0.0.0.0', () => {
                 f"{mount_reports}:/app/reports",
                 "wallarm/gotestwaf:latest",
                 f"--url=http://host.docker.internal:{gw_port}",
-                "--wafName=AegisOS-v4.0",
+                f"--graphqlURL=http://host.docker.internal:{gw_port}/graphql",
+                f"--grpcPort={gw_port}",
+                "--wafName=AegisOS-v5.0-Go-Edge",
                 "--noEmailReport",
                 "--reportFormat=json",
                 "--reportName=gotestwaf-report",
                 "--reportPath=/app/reports",
                 "--blockStatusCodes=403",
                 "--passStatusCodes=200",
-                "--workers=4",
+                "--workers=6",
                 "--sendDelay=1",
                 "--randomDelay=1",
                 "--maxIdleConns=16",
                 "--skipWAFIdentification",
             ]
-            print("[gotestwaf] Running official wallarm/gotestwaf container...", flush=True)
-            run_res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            print("[gotestwaf] Running official wallarm/gotestwaf (REST + SOAP + XMLRPC + GraphQL + gRPC + False-Pos)...", flush=True)
+            run_res = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
             combined_out = (run_res.stdout or "") + ("\n" + run_res.stderr if run_res.stderr else "")
             print(combined_out)
 
@@ -266,7 +315,7 @@ app.listen(Number(process.env.TARGET_PORT), '0.0.0.0', () => {
             report_json = json_reports[-1] if json_reports else None
             md_section = _extract_gotestwaf_markdown(combined_out, report_json)
             SCORECARD_MD.write_text(md_section, encoding="utf-8")
-            print(f"[gotestwaf] Saved unmodified scorecard to {SCORECARD_MD}")
+            print(f"[gotestwaf] Saved unmodified full-protocol scorecard to {SCORECARD_MD}")
             return 0 if run_res.returncode == 0 else run_res.returncode
         finally:
             for p in reversed(procs):

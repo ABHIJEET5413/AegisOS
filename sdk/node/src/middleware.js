@@ -175,8 +175,10 @@ function inspectBodyStreamSafely(req, maxInspectBytes) {
       return;
     }
 
-    const peekLimit = isMultipart ? Math.min(maxInspectBytes, 32768) : maxInspectBytes;
-    const expectStreamingPassthrough = isMultipart || declaredLen > maxInspectBytes;
+    const headLimit = isMultipart ? Math.min(maxInspectBytes, 32768) : maxInspectBytes;
+    const tailLimit = isMultipart ? 0 : 16384;
+    const peekLimit = headLimit + tailLimit;
+    const expectStreamingPassthrough = isMultipart || declaredLen > peekLimit;
 
     const chunks = [];
     let totalBytes = 0;
@@ -234,7 +236,7 @@ function inspectBodyStreamSafely(req, maxInspectBytes) {
           finishWithUnshift(totalBytes);
           return;
         }
-        if (!expectStreamingPassthrough && totalBytes > maxInspectBytes) {
+        if (!expectStreamingPassthrough && totalBytes > peekLimit) {
           finishWithUnshift(totalBytes);
           return;
         }
@@ -249,7 +251,7 @@ function inspectBodyStreamSafely(req, maxInspectBytes) {
     const onEnd = () => {
       if (settled) return;
       cleanup();
-      if (expectStreamingPassthrough || totalBytes > maxInspectBytes) {
+      if (expectStreamingPassthrough || totalBytes > peekLimit) {
         settled = true;
         const combined = Buffer.concat(chunks);
         resolve({
@@ -438,7 +440,7 @@ function aegisAutopilot(options = {}) {
     if (path === '/_aegis/status') {
       res.json({
         sdk: 'aegis-sdk-node',
-        version: '4.0.0',
+        version: '5.0.0',
         mode,
         service_name: serviceName,
         replica_id: replicaId,
@@ -624,9 +626,10 @@ function aegisAutopilot(options = {}) {
         method,
         path,
         query_string: queryString.slice(0, maxInspectBytes),
-        body_preview: bodyText.slice(0, maxInspectBytes),
+        body_preview: bodyText.slice(0, maxInspectBytes + 16384),
         user_agent: userAgent.slice(0, 512),
         headers_preview: headersPreview,
+        content_type: String(req.headers['content-type'] || ''),
         header_count: headerCount,
         content_length: contentLength,
         replica_id: replicaId,
@@ -762,6 +765,7 @@ function aegisAutopilot(options = {}) {
     redisAdapter,
     renderPrometheusMetrics,
     recordDbQuery: (ev) => telemetry.enqueueDbQuery(ev),
+    recordRaspEvent: (ev) => telemetry.enqueueRaspEvent(ev),
     getStats: () => ({
       mode,
       serviceName,

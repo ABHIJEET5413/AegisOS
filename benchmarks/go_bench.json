@@ -1,8 +1,15 @@
 {
-  "benchmark": "BenchmarkMiddlewareFastPath-12",
-  "toolchain": "golang:1.22",
-  "iterations": 4563,
-  "ns_per_op": 292740,
-  "bytes_per_op": 2520,
+  "sdk_go": {
+    "ns_per_op": 111898,
+    "bytes_per_op": 2174,
+    "allocs_per_op": 27
+  },
+  "gateway_go": {
+    "ns_per_op": 84172,
+    "bytes_per_op": 16304,
+    "allocs_per_op": 196
+  },
+  "ns_per_op": 111898,
+  "bytes_per_op": 2174,
   "allocs_per_op": 27
 }

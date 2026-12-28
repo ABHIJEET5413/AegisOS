@@ -1,10 +1,12 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { HoneypotSessionStore } = require('./sessionStore');
 
 /**
- * Dynamic, application-agnostic OpenAPI 3.x & learned-shape response synthesizer.
- * Generates schema-valid, watermarked canary JSON responses for ANY API route
+ * Dynamic, application-agnostic OpenAPI 3.x & stateful multi-turn decoy synthesizer.
+ * Generates schema-valid, watermarked canary JSON responses for ANY API route,
+ * maintains isolated per-attacker CRUD collection state across turns,
  * and tracks canary token exfiltration / reuse across subsequent requests.
  */
 
@@ -86,7 +88,7 @@ function synthesizeFromSchema(spec, rawSchema, ctx, depth = 0) {
   if (type === 'number') return 149.95;
   if (type === 'boolean') return true;
 
-  // String synthesis with intelligent realistic watermarking
+  // String synthesis with realistic watermarking
   if (format === 'email' || fieldHint.includes('email')) {
     return `canary.${ctx.canaryToken.slice(-8)}@decoy.invalid`;
   }
@@ -145,8 +147,49 @@ function synthesizeFromLearnedShape(shape, ctx) {
   return null;
 }
 
+const ITEM_ID_RE = /^(?:\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:rec|usr|ord|inv|item|doc|tok)_[a-z0-9_-]{3,48}|[a-f0-9]{16,40})$/i;
+
+function splitRestResource(cleanPath) {
+  const parts = String(cleanPath || '/').split('/').filter(Boolean);
+  if (parts.length === 0) return { collectionPath: '/', itemId: null };
+  const last = parts[parts.length - 1];
+  if (parts.length >= 2 && ITEM_ID_RE.test(last)) {
+    return {
+      collectionPath: '/' + parts.slice(0, -1).join('/'),
+      itemId: last,
+    };
+  }
+  return {
+    collectionPath: '/' + parts.join('/'),
+    itemId: null,
+  };
+}
+
+function sanitizeInputRecord(rawBody) {
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) return {};
+  const clean = {};
+  let keys = 0;
+  for (const [k, v] of Object.entries(rawBody)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    if (keys >= 32) break;
+    if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      clean[k] = typeof v === 'string' ? v.slice(0, 512) : v;
+      keys++;
+    } else if (Array.isArray(v)) {
+      clean[k] = v.slice(0, 10).map((item) => (typeof item === 'string' ? item.slice(0, 128) : item));
+      keys++;
+    }
+  }
+  return clean;
+}
+
 class DynamicHoneypotEngine {
-  constructor({ canarySecret = '' } = {}) {
+  constructor({
+    canarySecret = '',
+    maxSessions = 2000,
+    sessionTtlMs = 30 * 60 * 1000,
+    redisUrl = process.env.REDIS_URL || '',
+  } = {}) {
     this.canarySecret = canarySecret || crypto.randomBytes(32).toString('hex');
     /** @type {Map<string, { spec: object, compiledRoutes: Array<{ path: string, regex: RegExp, operations: object }> }>} */
     this.specs = new Map();
@@ -154,6 +197,12 @@ class DynamicHoneypotEngine {
     this.learnedShapes = new Map();
     /** @type {Set<string>} bounded set of issued canary tokens for exfiltration detection */
     this.issuedCanaries = new Set();
+    this.sessionStore = new HoneypotSessionStore({
+      secret: this.canarySecret,
+      maxSessions,
+      sessionTtlMs,
+      redisUrl,
+    });
   }
 
   registerSpec(serviceName, spec) {
@@ -199,62 +248,166 @@ class DynamicHoneypotEngine {
     return null;
   }
 
-  synthesizeResponse({ serviceName = 'default', method = 'GET', path = '/', clientIp = '0.0.0.0' }) {
+  _seedCollection(sess, collectionPath, ctx) {
+    if (!sess.collections[collectionPath]) {
+      sess.collections[collectionPath] = {
+        items: [
+          {
+            id: `rec_${ctx.canaryToken.slice(-8)}_1`,
+            owner_email: `canary.${ctx.canaryToken.slice(-6)}@decoy.invalid`,
+            reference_token: ctx.canaryToken,
+            status: 'active',
+            updated_at: new Date().toISOString(),
+          },
+          {
+            id: `rec_${ctx.canaryToken.slice(-8)}_2`,
+            owner_email: `ops.${ctx.canaryToken.slice(-6)}@decoy.invalid`,
+            status: 'active',
+            updated_at: new Date().toISOString(),
+          },
+        ],
+        deletedIds: new Set(),
+        seeded: true,
+      };
+    }
+    return sess.collections[collectionPath];
+  }
+
+  _handleStatefulCrud({ sess, method, cleanPath, requestBody, ctx }) {
+    const { collectionPath, itemId } = splitRestResource(cleanPath);
+    const col = this._seedCollection(sess, collectionPath, ctx);
+    const nowIso = new Date().toISOString();
+
+    if (method === 'POST') {
+      const submitted = sanitizeInputRecord(requestBody);
+      const createdId = submitted.id ? String(submitted.id).slice(0, 64) : `rec_${ctx.canaryToken.slice(-8)}_${col.items.length + 1}`;
+      const record = {
+        ...submitted,
+        id: createdId,
+        reference_token: ctx.canaryToken,
+        status: submitted.status || 'active',
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      col.deletedIds.delete(createdId);
+      col.items.push(record);
+      if (col.items.length > this.sessionStore.maxItemsPerCollection) {
+        col.items.shift();
+      }
+      return {
+        handled: true,
+        mutated: true,
+        status: 201,
+        body: record,
+        summary: `Persisted stateful decoy record '${createdId}' in session collection ${collectionPath}`,
+      };
+    }
+
+    if (method === 'PUT' || method === 'PATCH') {
+      const targetId = itemId || (requestBody && requestBody.id ? String(requestBody.id) : `rec_${ctx.canaryToken.slice(-8)}_1`);
+      const submitted = sanitizeInputRecord(requestBody);
+      const idx = col.items.findIndex((it) => String(it.id) === String(targetId));
+      let updated;
+      if (idx >= 0) {
+        updated = { ...col.items[idx], ...submitted, id: targetId, updated_at: nowIso };
+        col.items[idx] = updated;
+      } else {
+        updated = {
+          ...submitted,
+          id: targetId,
+          reference_token: ctx.canaryToken,
+          status: submitted.status || 'active',
+          updated_at: nowIso,
+        };
+        col.deletedIds.delete(targetId);
+        col.items.push(updated);
+      }
+      return {
+        handled: true,
+        mutated: true,
+        status: 200,
+        body: updated,
+        summary: `Updated stateful decoy record '${targetId}' in session collection ${collectionPath}`,
+      };
+    }
+
+    if (method === 'DELETE') {
+      const targetId = itemId || (requestBody && requestBody.id ? String(requestBody.id) : '');
+      if (targetId) {
+        col.items = col.items.filter((it) => String(it.id) !== String(targetId));
+        col.deletedIds.add(String(targetId));
+      }
+      return {
+        handled: true,
+        mutated: true,
+        status: 200,
+        body: { deleted: true, id: targetId || 'unknown', timestamp: nowIso },
+        summary: `Deleted stateful decoy record '${targetId || 'unknown'}' from session collection ${collectionPath}`,
+      };
+    }
+
+    // GET on a collection or item that was already mutated in this session -> serve consistent state!
+    if (method === 'GET' && sess.collections[collectionPath]) {
+      if (itemId) {
+        if (col.deletedIds.has(String(itemId))) {
+          return {
+            handled: true,
+            mutated: false,
+            status: 404,
+            body: { error: 'Not Found', id: itemId },
+            summary: `Served consistent 404 for previously deleted decoy record '${itemId}'`,
+          };
+        }
+        const found = col.items.find((it) => String(it.id) === String(itemId));
+        if (found) {
+          return {
+            handled: true,
+            mutated: false,
+            status: 200,
+            body: found,
+            summary: `Served stateful decoy record '${itemId}' from attacker session`,
+          };
+        }
+      } else if (sess.turns > 0 || col.deletedIds.size > 0 || col.items.length > 2) {
+        return {
+          handled: true,
+          mutated: false,
+          status: 200,
+          body: { status: 'ok', count: col.items.length, items: col.items },
+          summary: `Served stateful decoy collection (${col.items.length} items) for ${collectionPath}`,
+        };
+      }
+    }
+
+    return { handled: false, mutated: false };
+  }
+
+  synthesizeResponse({
+    serviceName = 'default',
+    method = 'GET',
+    path = '/',
+    clientIp = '0.0.0.0',
+    sessionId = '',
+    requestBody = null,
+  }) {
     const svc = serviceName || 'default';
     const m = String(method || 'GET').toUpperCase();
     const cleanPath = String(path || '/').split('?')[0];
-    const seed = `${clientIp}:${m}:${cleanPath}:${Math.floor(Date.now() / 60000)}`;
+    const sess = this.sessionStore.getOrCreate(svc, clientIp, sessionId);
+    const seed = `${sess.sessionKey}:${m}:${cleanPath}:${Math.floor(Date.now() / 60000)}`;
     const canaryToken = makeCanaryToken(this.canarySecret, svc, seed);
     const canaryJwt = makeCanaryJwt(this.canarySecret, svc, canaryToken);
     this._trackCanary(canaryToken);
 
     const ctx = { serviceName: svc, canaryToken, canaryJwt, fieldName: '', index: 1 };
-
-    // 1. OpenAPI 3.x Schema-Driven Synthesis (highest fidelity!)
-    const entry = this.specs.get(svc);
-    if (entry) {
-      for (const route of entry.compiledRoutes) {
-        if (route.regex.test(cleanPath)) {
-          const op = route.operations[m.toLowerCase()];
-          if (op && op.responses) {
-            const code = op.responses['200'] ? 200 : op.responses['201'] ? 201 : Number(Object.keys(op.responses)[0]) || 200;
-            const respObj = op.responses[String(code)] || Object.values(op.responses)[0];
-            const jsonMedia = respObj && respObj.content && respObj.content['application/json'];
-            if (jsonMedia && jsonMedia.schema) {
-              const payload = synthesizeFromSchema(entry.spec, jsonMedia.schema, ctx);
-              return {
-                status: code,
-                body: payload,
-                canaryToken,
-                summary: `Synthesized OpenAPI schema response for ${m} ${route.path}`,
-              };
-            }
-          }
-        }
-      }
-    }
-
-    // 2. Passively Learned Shape Synthesis
-    const normPath = cleanPath
-      .replace(/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?=\/|$)/gi, '/{uuid}')
-      .replace(/\/\d+(?=\/|$)/g, '/{id}');
-    const shape = this.learnedShapes.get(`${svc}:${m}:${normPath}`);
-    if (shape) {
-      const payload = synthesizeFromLearnedShape(shape, ctx);
-      if (payload) {
-        return {
-          status: m === 'POST' ? 201 : 200,
-          body: payload,
-          canaryToken,
-          summary: `Synthesized learned-shape response for ${m} ${normPath}`,
-        };
-      }
-    }
-
-    // 3. Intelligent Generic Fallback Synthesizer (auth, graphql, admin, config, REST)
     const lowerPath = cleanPath.toLowerCase();
+
+    let result = null;
+    let mutated = false;
+
+    // 1. Auth & GraphQL special endpoints
     if (/\/(login|signin|auth|token)/.test(lowerPath)) {
-      return {
+      result = {
         status: 200,
         body: {
           authenticated: true,
@@ -267,13 +420,10 @@ class DynamicHoneypotEngine {
             role: 'admin',
           },
         },
-        canaryToken,
         summary: `Issued watermarked decoy JWT session for ${m} ${cleanPath}`,
       };
-    }
-
-    if (lowerPath.includes('graphql')) {
-      return {
+    } else if (lowerPath.includes('graphql')) {
+      result = {
         status: 200,
         body: {
           data: {
@@ -284,33 +434,103 @@ class DynamicHoneypotEngine {
             },
           },
         },
-        canaryToken,
         summary: 'Synthesized watermarked GraphQL decoy response',
       };
     }
 
+    // 2. Stateful multi-turn CRUD persistence (mutating ops + previously mutated collections)
+    if (!result && (m === 'POST' || m === 'PUT' || m === 'PATCH' || m === 'DELETE')) {
+      const crud = this._handleStatefulCrud({ sess, method: m, cleanPath, requestBody, ctx });
+      if (crud.handled) {
+        result = { status: crud.status, body: crud.body, summary: crud.summary };
+        mutated = crud.mutated;
+      }
+    } else if (!result && m === 'GET') {
+      const { collectionPath } = splitRestResource(cleanPath);
+      if (sess.collections[collectionPath]) {
+        const crud = this._handleStatefulCrud({ sess, method: m, cleanPath, requestBody, ctx });
+        if (crud.handled) {
+          result = { status: crud.status, body: crud.body, summary: crud.summary };
+        }
+      }
+    }
+
+    // 3. OpenAPI 3.x Schema-Driven Synthesis
+    if (!result) {
+      const entry = this.specs.get(svc);
+      if (entry) {
+        for (const route of entry.compiledRoutes) {
+          if (route.regex.test(cleanPath)) {
+            const op = route.operations[m.toLowerCase()];
+            if (op && op.responses) {
+              const code = op.responses['200'] ? 200 : op.responses['201'] ? 201 : Number(Object.keys(op.responses)[0]) || 200;
+              const respObj = op.responses[String(code)] || Object.values(op.responses)[0];
+              const jsonMedia = respObj && respObj.content && respObj.content['application/json'];
+              if (jsonMedia && jsonMedia.schema) {
+                const payload = synthesizeFromSchema(entry.spec, jsonMedia.schema, ctx);
+                result = {
+                  status: code,
+                  body: payload,
+                  summary: `Synthesized OpenAPI schema response for ${m} ${route.path}`,
+                };
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 4. Passively Learned Shape Synthesis
+    if (!result) {
+      const normPath = cleanPath
+        .replace(/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?=\/|$)/gi, '/{uuid}')
+        .replace(/\/\d+(?=\/|$)/g, '/{id}');
+      const shape = this.learnedShapes.get(`${svc}:${m}:${normPath}`);
+      if (shape) {
+        const payload = synthesizeFromLearnedShape(shape, ctx);
+        if (payload) {
+          result = {
+            status: m === 'POST' ? 201 : 200,
+            body: payload,
+            summary: `Synthesized learned-shape response for ${m} ${normPath}`,
+          };
+        }
+      }
+    }
+
+    // 5. Generic Fallback Stateful Collection
+    if (!result) {
+      const { collectionPath } = splitRestResource(cleanPath);
+      const col = this._seedCollection(sess, collectionPath, ctx);
+      result = {
+        status: m === 'POST' ? 201 : 200,
+        body: {
+          status: 'ok',
+          count: col.items.length,
+          items: col.items,
+        },
+        summary: `Synthesized watermarked stateful decoy payload for ${m} ${cleanPath}`,
+      };
+    }
+
+    const sessionTurn = this.sessionStore.recordTurn(sess, {
+      method: m,
+      path: cleanPath,
+      status: result.status,
+      mutated,
+      canary_token: canaryToken,
+    });
+
     return {
-      status: m === 'POST' ? 201 : 200,
-      body: {
-        status: 'ok',
-        count: 2,
-        items: [
-          {
-            id: `rec_${canaryToken.slice(-8)}_1`,
-            owner_email: `canary.${canaryToken.slice(-6)}@decoy.invalid`,
-            reference_token: canaryToken,
-            updated_at: new Date().toISOString(),
-          },
-          {
-            id: `rec_${canaryToken.slice(-8)}_2`,
-            owner_email: `ops.${canaryToken.slice(-6)}@decoy.invalid`,
-            status: 'active',
-            updated_at: new Date().toISOString(),
-          },
-        ],
-      },
+      status: result.status,
+      body: result.body,
       canaryToken,
-      summary: `Synthesized watermarked generic decoy payload for ${m} ${cleanPath}`,
+      summary: result.summary,
+      sessionKey: sess.sessionKey,
+      sessionTurn,
+      sessionMutated: mutated,
+      sessionTimeline: sess.timeline.slice(-10),
     };
   }
 }

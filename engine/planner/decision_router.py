@@ -11,8 +11,12 @@ import httpx
 
 from analyzer import (
     AdaptiveImmunityExtractor,
+    BOLADetector,
+    GraphQLPolicy,
     HealthAndPerformanceAnalyzer,
     HeuristicRuleEngine,
+    LLMAdvisor,
+    OpenAPISchemaValidator,
     PerServiceMLManager,
     ThreatFeedManager,
     prepare_request,
@@ -28,6 +32,7 @@ from schemas import (
     HoneypotEventIn,
     InspectRequest,
     InspectResponse,
+    RaspBatchIn,
     TelemetryBatchIn,
 )
 from state import RedisStateBus
@@ -61,6 +66,9 @@ class DecisionPlanner:
         metrics: EngineMetrics,
         alert_dispatcher: AlertDispatcher,
         threat_feeds: Optional[ThreatFeedManager] = None,
+        schema_validator: Optional[OpenAPISchemaValidator] = None,
+        bola_detector: Optional[BOLADetector] = None,
+        llm_advisor: Optional[LLMAdvisor] = None,
     ) -> None:
         self.config = config
         self.knowledge = knowledge
@@ -76,10 +84,25 @@ class DecisionPlanner:
         self.metrics = metrics
         self.alerts = alert_dispatcher
         self.threat_feeds = threat_feeds
+        self.schema_validator = schema_validator or OpenAPISchemaValidator()
+        self.bola_detector = bola_detector or BOLADetector(redis_bus=redis_bus)
+        self.llm_advisor = llm_advisor or LLMAdvisor()
 
         # Load persisted per-service config overrides from KnowledgeStore
         for sname, sdict in self.knowledge.list_service_configs().items():
             self.config.services[sname] = ServiceConfig.from_dict(sname, sdict)
+
+        # Hydrate persisted OpenAPI 3.x specs into Positive-Security SchemaValidator
+        for sname, spec_obj in self.knowledge.list_honeypot_specs().items():
+            try:
+                svc_cfg = self.config.get_or_create_service(sname)
+                self.schema_validator.register_spec(sname, spec_obj, mode=svc_cfg.security.schema_mode)
+            except Exception:
+                pass
+
+        # Runtime eBPF remediation cooldown & hourly rate-limit state
+        self._runtime_remediation_history: Dict[str, List[float]] = defaultdict(list)
+        self._last_runtime_remediation_ts: Dict[str, float] = defaultdict(float)
 
         self._seed_and_sync_rules()
 
@@ -279,20 +302,22 @@ class DecisionPlanner:
         svc_cfg = self.config.get_or_create_service(svc_name)
         client_ip = req.client_ip or "127.0.0.1"
 
-        # 0. Open Threat-Intelligence CIDR/IP Feed check (O(1) / O(prefix) lock-free lookup)
+        # 0. Open Threat-Intelligence CIDR/IP & Federated Payload Fingerprint Feed check
         if self.threat_feeds is not None:
             feed_hit = self.threat_feeds.check_ip(client_ip)
+            if feed_hit is None and req.body_preview:
+                feed_hit = self.threat_feeds.check_payload_fingerprint(req.body_preview)
             if feed_hit is not None:
                 self.metrics.threat_feed_blocks_total.labels(service=svc_name, feed=feed_hit.feed_name).inc()
-                reason = f"Client IP {client_ip} matched threat-intel CIDR {feed_hit.cidr} ({feed_hit.feed_name})"
+                reason = feed_hit.reason or f"Client IP {client_ip} matched threat-intel {feed_hit.cidr} ({feed_hit.feed_name})"
                 await self._emit_action(
                     service_name=svc_name,
                     pillar="security",
                     action_type="THREAT_FEED_BLOCK",
                     summary=reason,
                     severity="critical",
-                    details={"client_ip": client_ip, "feed": feed_hit.feed_name, "cidr": feed_hit.cidr, "path": req.path},
-                    dedup_key=f"tf:{svc_name}:{client_ip}",
+                    details={"client_ip": client_ip, "feed": feed_hit.feed_name, "indicator": feed_hit.cidr, "path": req.path},
+                    dedup_key=f"tf:{svc_name}:{client_ip}:{feed_hit.cidr}",
                     dedup_sec=30.0,
                 )
                 return InspectResponse(
@@ -352,9 +377,91 @@ class DecisionPlanner:
                     attack_type="brute_force",
                 )
 
-        # 3. Short-TTL burst verdict cache (bypassed on auth paths or behavioral anomalies)
+        # 2b. BOLA / IDOR Behavioral Object-ID Enumeration Guard (OWASP API1:2023)
+        if svc_cfg.security.bola_enabled:
+            bola_sig = self.bola_detector.observe(
+                service_name=svc_name,
+                path=req.path,
+                client_ip=client_ip,
+                session_id=req.session_id,
+                auth_header=req.auth_header,
+                action_override=svc_cfg.security.bola_action,
+            )
+            if bola_sig is not None:
+                self.metrics.bola_alerts_total.labels(service=svc_name, action=bola_sig.action).inc()
+                asyncio.create_task(
+                    asyncio.to_thread(
+                        self.knowledge.record_bola_alert,
+                        service_name=svc_name,
+                        actor_hash=bola_sig.actor_hash,
+                        client_ip=client_ip,
+                        route_template=bola_sig.route_template,
+                        distinct_ids=bola_sig.distinct_ids,
+                        sequential_steps=bola_sig.sequential_steps,
+                        auth_probe_ratio=bola_sig.auth_probe_ratio,
+                        action=bola_sig.action,
+                        score=bola_sig.score,
+                        reason=bola_sig.reason,
+                    )
+                )
+                await self._emit_action(
+                    service_name=svc_name,
+                    pillar="security",
+                    action_type="BOLA_ENUMERATION",
+                    summary=f"{bola_sig.reason} (actor={bola_sig.actor_hash[:10]}, action={bola_sig.action})",
+                    severity="critical" if bola_sig.action in ("block", "honeypot") else "warning",
+                    details=bola_sig.to_dict(),
+                    dedup_key=f"bola:{svc_name}:{bola_sig.actor_hash}:{bola_sig.route_template}",
+                    dedup_sec=15.0,
+                )
+                if bola_sig.action == "honeypot":
+                    await self._trap_attacker(
+                        service_name=svc_name,
+                        client_ip=client_ip,
+                        session_id=req.session_id,
+                        reason=bola_sig.reason,
+                        threat_score=bola_sig.score,
+                        attack_type="bola_idor",
+                        rule_id="builtin-bola-guard",
+                        ttl_sec=svc_cfg.security.trap_ttl_sec,
+                    )
+                    return InspectResponse(
+                        decision="HONEYPOT",
+                        threat_score=bola_sig.score,
+                        ml_mode=svc_cfg.security.ml_mode,
+                        rule_id="builtin-bola-guard",
+                        rule_name="BOLA / IDOR Enumeration Guard",
+                        reason=bola_sig.reason,
+                        honeypot_url=self.config.honeypot_url,
+                        attack_type="bola_idor",
+                    )
+                if bola_sig.action == "block":
+                    return InspectResponse(
+                        decision="BLOCKED",
+                        threat_score=bola_sig.score,
+                        ml_mode=svc_cfg.security.ml_mode,
+                        rule_id="builtin-bola-guard",
+                        rule_name="BOLA / IDOR Enumeration Guard",
+                        reason=bola_sig.reason,
+                        honeypot_url=self.config.honeypot_url,
+                        attack_type="bola_idor",
+                    )
+                if bola_sig.action == "rate_limit":
+                    return InspectResponse(
+                        decision="RATE_LIMITED",
+                        threat_score=bola_sig.score,
+                        ml_mode=svc_cfg.security.ml_mode,
+                        rule_id="builtin-bola-guard",
+                        rule_name="BOLA / IDOR Enumeration Guard",
+                        reason=bola_sig.reason,
+                        honeypot_url=self.config.honeypot_url,
+                        attack_type="bola_idor",
+                    )
+
+        # 3. Short-TTL burst verdict cache (bypassed on auth paths, behavioral anomalies, or enforce-mode OpenAPI routes)
         epoch_before = self._rules_epoch
-        cacheable = (not is_auth_path) and (client_rpm < 30.0) and (client_err_ratio < 0.25)
+        has_schema = self.schema_validator.has_spec(svc_name) and self.schema_validator.get_mode(svc_name) != "off"
+        cacheable = (not is_auth_path) and (not has_schema) and (client_rpm < 30.0) and (client_err_ratio < 0.25)
         cache_key: Optional[Tuple[str, str, str, str, str]] = None
         if cacheable:
             cache_key = self._verdict_cache_key(svc_name, req)
@@ -373,7 +480,14 @@ class DecisionPlanner:
                     )
                 return cached_verdict
 
-        # 4. Single-pass shared canonicalization (executed ONCE, shared across Layer 1 & Layer 2)
+        # 4. Single-pass shared canonicalization + native GraphQL/gRPC/JSON-RPC parsing
+        gql_policy = GraphQLPolicy(
+            max_depth=svc_cfg.security.graphql_max_depth,
+            max_aliases=svc_cfg.security.graphql_max_aliases,
+            max_selection_fields=svc_cfg.security.graphql_max_fields,
+            max_batch_size=svc_cfg.security.graphql_max_batch,
+            block_introspection=svc_cfg.security.graphql_block_introspection,
+        )
         prepared = prepare_request(
             method=req.method,
             path=req.path,
@@ -383,7 +497,61 @@ class DecisionPlanner:
             header_count=req.header_count,
             content_length=req.content_length,
             headers_preview=req.headers_preview,
+            content_type=req.content_type,
+            graphql_policy=gql_policy,
         )
+
+        # 4b. Positive-Security OpenAPI 3.x Schema Validation (monitor or enforce when spec registered)
+        if has_schema:
+            schema_res = self.schema_validator.validate(
+                service_name=svc_name,
+                method=req.method,
+                path=req.path,
+                query_string=req.query_string,
+                body_preview=req.body_preview,
+                content_type=req.content_type,
+            )
+            if schema_res is not None and not schema_res.valid and schema_res.violations:
+                first_v = schema_res.violations[0]
+                self.metrics.schema_violations_total.labels(
+                    service=svc_name, violation_type=first_v.violation_type, mode=schema_res.mode
+                ).inc()
+                asyncio.create_task(
+                    asyncio.to_thread(
+                        self.knowledge.record_schema_violation,
+                        service_name=svc_name,
+                        client_ip=client_ip,
+                        method=req.method,
+                        path=req.path,
+                        route_template=first_v.route_template,
+                        violation_type=first_v.violation_type,
+                        field_name=first_v.field,
+                        message=first_v.message,
+                        severity=first_v.severity,
+                        mode=schema_res.mode,
+                    )
+                )
+                await self._emit_action(
+                    service_name=svc_name,
+                    pillar="security",
+                    action_type="SCHEMA_VIOLATION",
+                    summary=f"[OpenAPI {schema_res.mode.upper()}] {first_v.violation_type} on {req.method} {req.path}: {first_v.message}",
+                    severity="critical" if schema_res.mode == "enforce" else "warning",
+                    details=schema_res.to_dict(),
+                    dedup_key=f"schema:{svc_name}:{client_ip}:{first_v.violation_type}:{req.path}",
+                    dedup_sec=10.0,
+                )
+                if schema_res.mode == "enforce":
+                    return InspectResponse(
+                        decision="BLOCKED",
+                        threat_score=schema_res.risk_score,
+                        ml_mode=svc_cfg.security.ml_mode,
+                        rule_id=f"openapi-{first_v.violation_type}",
+                        rule_name=f"OpenAPI Schema Guard ({first_v.violation_type})",
+                        reason=f"OpenAPI schema violation: {first_v.message}",
+                        honeypot_url=self.config.honeypot_url,
+                        attack_type="schema_violation",
+                    )
 
         # 5. Layer 1: Linear-time OWASP Heuristic + O(n) SQLi/XSS Tokenizer + Active Adaptive Rules + Header Inspection
         rule_match = self.rule_engine.evaluate(
@@ -431,6 +599,12 @@ class DecisionPlanner:
             self.metrics.rule_hits_total.labels(
                 service=svc_name, rule_id=rule_match.rule_id, source=rule_match.source
             ).inc()
+            if rule_match.source.startswith("protocol:"):
+                self.metrics.protocol_blocks_total.labels(
+                    service=svc_name,
+                    protocol=rule_match.source.split(":", 1)[1],
+                    rule_id=rule_match.rule_id,
+                ).inc()
             fused_score = round(max(rule_match.score, ml_score), 4)
 
             if rule_match.action == "block" or svc_cfg.security.default_action == "block":
@@ -744,7 +918,7 @@ class DecisionPlanner:
                 if ready_to_train and svc_name not in self._training_in_flight:
                     asyncio.create_task(self._auto_train_service_model(svc_name, svc_cfg))
 
-        # Check async brute-force failures
+        # Check async brute-force failures & BOLA/IDOR 403/404 probe ratios
         for d in events_dicts:
             if d["status_code"] in (401, 403) and any(k in d["path"].lower() for k in ("/login", "/auth", "/signin")):
                 fails = self.monitor.get_client_auth_failures(
@@ -760,6 +934,44 @@ class DecisionPlanner:
                         attack_type="brute_force",
                         ttl_sec=svc_cfg.security.trap_ttl_sec,
                     )
+            if svc_cfg.security.bola_enabled and d["status_code"] in (200, 401, 403, 404):
+                bola_sig = self.bola_detector.observe(
+                    service_name=svc_name,
+                    path=d["path"],
+                    client_ip=d["client_ip"],
+                    session_id=d.get("session_id", ""),
+                    auth_header=str(d.get("auth_header") or ""),
+                    status_code=int(d["status_code"]),
+                    action_override=svc_cfg.security.bola_action,
+                )
+                if bola_sig is not None:
+                    self.metrics.bola_alerts_total.labels(service=svc_name, action=bola_sig.action).inc()
+                    asyncio.create_task(
+                        asyncio.to_thread(
+                            self.knowledge.record_bola_alert,
+                            service_name=svc_name,
+                            actor_hash=bola_sig.actor_hash,
+                            client_ip=d["client_ip"],
+                            route_template=bola_sig.route_template,
+                            distinct_ids=bola_sig.distinct_ids,
+                            sequential_steps=bola_sig.sequential_steps,
+                            auth_probe_ratio=bola_sig.auth_probe_ratio,
+                            action=bola_sig.action,
+                            score=bola_sig.score,
+                            reason=bola_sig.reason,
+                        )
+                    )
+                    if bola_sig.action == "honeypot" and self._get_trapped_fast(svc_name, d["client_ip"]) is None:
+                        await self._trap_attacker(
+                            service_name=svc_name,
+                            client_ip=d["client_ip"],
+                            session_id=d.get("session_id", ""),
+                            reason=bola_sig.reason,
+                            threat_score=bola_sig.score,
+                            attack_type="bola_idor",
+                            rule_id="builtin-bola-guard",
+                            ttl_sec=svc_cfg.security.trap_ttl_sec,
+                        )
 
         if events_dicts and self.dashboard_hub.count > 0:
             for d in events_dicts[-15:]:
@@ -1011,6 +1223,255 @@ class DecisionPlanner:
         )
 
     # =========================================================================
+    # v5.0 eBPF / RUNTIME SECURITY ALERT BRIDGE (FALCO & CILIUM TETRAGON)
+    # =========================================================================
+    @staticmethod
+    def normalize_runtime_alert(raw: Dict[str, Any]) -> Dict[str, Any]:
+        """Normalizes Falco webhook JSON, Cilium Tetragon process_exec/process_kprobe, or generic alerts."""
+        # 1. Cilium Tetragon format (`process_exec` / `process_kprobe`)
+        if "process_exec" in raw or "process_kprobe" in raw:
+            ev_key = "process_exec" if "process_exec" in raw else "process_kprobe"
+            body = raw.get(ev_key) or {}
+            proc = body.get("process") or {}
+            pod = proc.get("pod") or {}
+            labels = pod.get("pod_labels") or {}
+            service_name = str(
+                labels.get("aegis.service")
+                or labels.get("app")
+                or raw.get("service_name")
+                or pod.get("namespace")
+                or "default"
+            )
+            binary = str(proc.get("binary") or "")
+            args = str(proc.get("arguments") or "")
+            func_name = str(body.get("function_name") or ev_key)
+            policy_name = str(body.get("policy_name") or raw.get("policy_name") or f"tetragon:{func_name}")
+            sev = str(raw.get("severity") or ("critical" if ev_key == "process_kprobe" or any(sh in binary for sh in ("/sh", "/bash", "/dash", "/nc")) else "high")).lower()
+            return {
+                "source": "tetragon",
+                "service_name": service_name,
+                "rule_name": policy_name,
+                "severity": sev,
+                "container_id": str(proc.get("docker") or ""),
+                "pod_name": str(pod.get("name") or ""),
+                "process_name": f"{binary} {args}".strip()[:128],
+                "summary": f"Tetragon {ev_key}: {policy_name} ({binary} {args}) in pod {pod.get('name', 'unknown')}".strip(),
+                "details": raw,
+            }
+
+        # 2. Falco webhook JSON format (`rule`, `priority`, `output`, `output_fields`)
+        if "rule" in raw and ("priority" in raw or "output" in raw):
+            fields = raw.get("output_fields") or {}
+            prio = str(raw.get("priority") or "Warning").lower()
+            sev_map = {
+                "emergency": "critical",
+                "alert": "critical",
+                "critical": "critical",
+                "error": "high",
+                "warning": "warning",
+                "notice": "info",
+                "informational": "info",
+                "debug": "info",
+            }
+            sev = sev_map.get(prio, "high")
+            pod_name = str(fields.get("k8s.pod.name") or fields.get("container.name") or raw.get("pod_name") or "")
+            container_id = str(fields.get("container.id") or raw.get("container_id") or "")
+            service_name = str(
+                raw.get("service_name")
+                or fields.get("k8s.pod.label.aegis.service")
+                or fields.get("k8s.pod.label.app")
+                or fields.get("container.name")
+                or "default"
+            )
+            proc_name = str(fields.get("proc.cmdline") or fields.get("proc.name") or "")
+            return {
+                "source": "falco",
+                "service_name": service_name,
+                "rule_name": str(raw.get("rule") or "Falco Runtime Alert"),
+                "severity": sev,
+                "container_id": container_id,
+                "pod_name": pod_name,
+                "process_name": proc_name[:128],
+                "summary": str(raw.get("output") or f"Falco rule '{raw.get('rule')}' triggered"),
+                "details": raw,
+            }
+
+        # 3. Generic normalized runtime alert schema
+        return {
+            "source": str(raw.get("source") or "ebpf_runtime"),
+            "service_name": str(raw.get("service_name") or "default"),
+            "rule_name": str(raw.get("rule_name") or raw.get("rule") or "Runtime Security Alert"),
+            "severity": str(raw.get("severity") or "high").lower(),
+            "container_id": str(raw.get("container_id") or ""),
+            "pod_name": str(raw.get("pod_name") or ""),
+            "process_name": str(raw.get("process_name") or ""),
+            "summary": str(raw.get("summary") or raw.get("message") or "Runtime compromise indicator detected"),
+            "details": raw,
+        }
+
+    async def process_runtime_alert(self, raw_payload: Dict[str, Any]) -> Dict[str, Any]:
+        norm = self.normalize_runtime_alert(raw_payload)
+        svc_name = norm["service_name"]
+        svc_cfg = self.config.get_or_create_service(svc_name)
+        sev = norm["severity"]
+        self.metrics.runtime_alerts_total.labels(service=svc_name, source=norm["source"], severity=sev).inc()
+
+        mode = svc_cfg.security.runtime_remediation_mode  # audit | dry_run | autonomous
+        remediation_action = "audit_logged"
+        incident = None
+        is_high_sev = sev in ("critical", "high")
+
+        if is_high_sev:
+            now = time.time()
+            # Prune hourly remediation counter
+            hist = [t for t in self._runtime_remediation_history[svc_name] if now - t < 3600.0]
+            self._runtime_remediation_history[svc_name] = hist
+            cooldown_ok = (now - self._last_runtime_remediation_ts[svc_name]) >= svc_cfg.security.runtime_remediation_cooldown_sec
+            budget_ok = len(hist) < svc_cfg.security.runtime_max_remediations_per_hour
+
+            if mode == "dry_run":
+                remediation_action = "dry_run_quarantine_or_replace"
+            elif mode == "autonomous":
+                if not cooldown_ok:
+                    remediation_action = "skipped_cooldown"
+                elif not budget_ok:
+                    remediation_action = "skipped_hourly_cap"
+                else:
+                    # Find matching replica by pod_name/container_id or first healthy replica of service
+                    target_replica_id = None
+                    reps = self.orchestrator.list_replicas(svc_name)
+                    for r in reps:
+                        rid = str(r.get("replica_id") or "")
+                        cid = str(r.get("container_id") or "")
+                        if (norm["pod_name"] and norm["pod_name"] in rid) or (
+                            norm["container_id"] and cid and norm["container_id"].startswith(cid[:12])
+                        ):
+                            target_replica_id = rid
+                            break
+                    if target_replica_id is None and reps:
+                        target_replica_id = str(reps[0].get("replica_id") or "")
+
+                    if target_replica_id:
+                        self._last_runtime_remediation_ts[svc_name] = now
+                        self._runtime_remediation_history[svc_name].append(now)
+                        remediation_action = "quarantine_or_replace"
+                        incident = await self.trigger_self_heal(
+                            service_name=svc_name,
+                            replica_id=target_replica_id,
+                            failure_reason=f"eBPF runtime compromise ({norm['source']}): {norm['rule_name']}",
+                            extra_crash_logs=norm["summary"],
+                        )
+                    else:
+                        remediation_action = "no_managed_replica_recorded"
+
+        stored = await asyncio.to_thread(
+            self.knowledge.record_runtime_alert,
+            service_name=svc_name,
+            source=norm["source"],
+            rule_name=norm["rule_name"],
+            severity=sev,
+            container_id=norm["container_id"],
+            pod_name=norm["pod_name"],
+            process_name=norm["process_name"],
+            summary=norm["summary"],
+            remediation_action=remediation_action,
+            details=norm["details"],
+        )
+        await self._emit_action(
+            service_name=svc_name,
+            pillar="healing",
+            action_type="RUNTIME_EBPF_ALERT",
+            summary=f"[{norm['source'].upper()}] {norm['rule_name']} on '{svc_name}' ({sev}) -> {remediation_action}",
+            severity="critical" if is_high_sev else "warning",
+            details={"alert_id": stored.get("id"), "remediation_action": remediation_action, "pod_name": norm["pod_name"]},
+        )
+        await self.dashboard_hub.broadcast({"type": "RUNTIME_ALERT", "alert": stored})
+        return {
+            "recorded": True,
+            "alert": stored,
+            "remediation_action": remediation_action,
+            "incident": incident,
+        }
+
+    # =========================================================================
+    # v5.0 CODE-SINK RASP TELEMETRY INGESTION
+    # =========================================================================
+    async def process_rasp_batch(self, batch: RaspBatchIn) -> Dict[str, Any]:
+        svc_name = batch.service_name or "default"
+        ev_dicts = [e.model_dump() for e in batch.events]
+        if ev_dicts:
+            await asyncio.to_thread(
+                self.knowledge.insert_rasp_events, svc_name, batch.replica_id, batch.sdk, ev_dicts
+            )
+            for e in ev_dicts:
+                self.metrics.rasp_events_total.labels(
+                    service=svc_name,
+                    sink_type=str(e.get("sink_type") or "sql"),
+                    mode=str(e.get("mode") or "monitor"),
+                ).inc()
+                await self._emit_action(
+                    service_name=svc_name,
+                    pillar="security",
+                    action_type="SINK_RASP_DETECTION",
+                    summary=f"[RASP {e.get('sink_type', 'sql').upper()} {e.get('mode', 'monitor').upper()}] {e.get('reason', 'Sink anomaly')}",
+                    severity="critical" if e.get("blocked") else "warning",
+                    details=e,
+                    dedup_key=f"rasp:{svc_name}:{e.get('sink_type')}:{e.get('anomaly_type')}",
+                    dedup_sec=10.0,
+                )
+        return {"ingested": len(ev_dicts)}
+
+    # =========================================================================
+    # v5.0 OPT-IN LLM POST-MORTEM & VIRTUAL-PATCH ADVISOR
+    # =========================================================================
+    async def generate_incident_postmortem(self, incident_id: int) -> Optional[Dict[str, Any]]:
+        inc = await asyncio.to_thread(self.knowledge.get_incident, incident_id)
+        if inc is None:
+            return None
+        svc = str(inc.get("service_name") or "default")
+        captures = await asyncio.to_thread(self.knowledge.list_honeypot_logs, 10, svc)
+        pm = await self.llm_advisor.generate_postmortem(inc, captures)
+        if pm.get("enabled"):
+            saved = await asyncio.to_thread(self.knowledge.save_postmortem, incident_id, svc, pm)
+            await self._emit_action(
+                service_name=svc,
+                pillar="healing",
+                action_type="POSTMORTEM_GENERATED",
+                summary=f"Post-mortem generated for incident #{incident_id} via {pm['provider']}",
+                severity="info",
+                details={"incident_id": incident_id, "postmortem_id": saved.get("id")},
+            )
+            return {**pm, "saved_id": saved.get("id")}
+        return pm
+
+    async def suggest_incident_rule(self, incident_id: int) -> Optional[Dict[str, Any]]:
+        inc = await asyncio.to_thread(self.knowledge.get_incident, incident_id)
+        if inc is None:
+            return None
+        svc = str(inc.get("service_name") or "default")
+        captures = await asyncio.to_thread(self.knowledge.list_honeypot_logs, 10, svc)
+        res = await self.llm_advisor.suggest_virtual_patch(inc, captures)
+        if res.get("accepted") and isinstance(res.get("rule"), dict):
+            import uuid as _uuid
+
+            draft = dict(res["rule"])
+            draft["id"] = f"llm-draft-{_uuid.uuid4().hex[:8]}"
+            draft["status"] = "pending_review"
+            draft["active"] = False
+            saved_rule = await asyncio.to_thread(self.knowledge.upsert_rule, draft)
+            await self.dashboard_hub.broadcast({"type": "RULE_DEPLOYED", "rule": saved_rule})
+            await self._emit_action(
+                service_name=svc,
+                pillar="security",
+                action_type="LLM_RULE_SUGGESTED",
+                summary=f"Draft virtual-patch rule '{saved_rule['name']}' saved in pending_review (awaiting admin approval)",
+                severity="info",
+                details={"rule_id": saved_rule["id"], "incident_id": incident_id},
+            )
+            res["rule"] = saved_rule
+        return res
+
+    # =========================================================================
     # PERIODIC MULTI-SERVICE MAPE-K CONTROL LOOP
     # =========================================================================
     async def run_control_tick(self) -> None:
@@ -1231,6 +1692,11 @@ class DecisionPlanner:
         scaling = await asyncio.to_thread(self.knowledge.list_scaling_events, 30, svc_filter)
         decision_counts = await asyncio.to_thread(self.knowledge.get_traffic_decision_counts, svc_filter)
         specs = await asyncio.to_thread(self.knowledge.list_honeypot_specs)
+        schema_violations = await asyncio.to_thread(self.knowledge.list_schema_violations, 40, svc_filter)
+        bola_alerts = await asyncio.to_thread(self.knowledge.list_bola_alerts, 40, svc_filter)
+        runtime_alerts = await asyncio.to_thread(self.knowledge.list_runtime_alerts, 40, svc_filter)
+        rasp_events = await asyncio.to_thread(self.knowledge.list_rasp_events, 40, svc_filter)
+        postmortems = await asyncio.to_thread(self.knowledge.list_postmortems, 20, svc_filter)
 
         merged_cached: Dict[str, float] = {}
         if svc_filter:
@@ -1261,6 +1727,11 @@ class DecisionPlanner:
                 "cached_routes": merged_cached,
                 "honeypot_url": self.config.honeypot_url,
                 "threat_feeds": self.threat_feeds.stats() if self.threat_feeds else {"enabled": False},
+                "llm_advisor": self.llm_advisor.status(),
+                "readonly_demo": self.config.readonly_demo,
+                "federated_export_enabled": self.config.federated_export_enabled,
+                "schemas": self.schema_validator.list_services(),
+                "bola_stats": self.bola_detector.get_stats(),
             },
             "services": {
                 name: self.config.get_or_create_service(name).to_dict() for name in services_list
@@ -1274,8 +1745,14 @@ class DecisionPlanner:
                 "total_replicas": len(self.orchestrator.list_replicas(svc_filter)),
                 "avg_mttr": avg_mttr,
                 "active_rules": sum(1 for r in rules if r.get("status") == "active" and r.get("active")),
-                "pending_rules": sum(1 for r in rules if r.get("status") in ("pending_approval", "shadow")),
+                "pending_rules": sum(
+                    1 for r in rules if r.get("status") in ("pending_approval", "pending_review", "shadow")
+                ),
                 "trapped_attackers": len(trapped),
+                "schema_violations_count": len(schema_violations),
+                "bola_alerts_count": len(bola_alerts),
+                "runtime_alerts_count": len(runtime_alerts),
+                "rasp_events_count": len(rasp_events),
                 "decision_counts": decision_counts,
             },
             "timeseries": self.monitor.get_timeseries(svc_filter),
@@ -1286,6 +1763,11 @@ class DecisionPlanner:
             "trapped_clients": trapped,
             "honeypot_logs": hp_logs,
             "honeypot_specs": list(specs.keys()),
+            "schema_violations": schema_violations,
+            "bola_alerts": bola_alerts,
+            "runtime_alerts": runtime_alerts,
+            "rasp_events": rasp_events,
+            "postmortems": postmortems,
             "incidents": incidents,
             "scaling_events": scaling,
             "endpoints": self.monitor.get_endpoint_stats(svc_filter, merged_cached),

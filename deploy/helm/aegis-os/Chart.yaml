@@ -1,9 +1,9 @@
 apiVersion: v2
 name: aegis-os
-description: Autonomous Cyber-Immune & Self-Healing MAPE-K Platform — Zero-Code Edge WAF, OpenAPI Shadow Honeypot, 22-Feature Pure ML, Auto-Scaling & Self-Healing for Kubernetes
+description: Autonomous Cyber-Immune & Self-Healing MAPE-K Platform — Go/Node Zero-Code Edge Gateway, Envoy ext_authz, OpenAPI Positive-Security & Stateful Shadow Honeypot, BOLA/GraphQL/gRPC Guard, Code-Sink RASP, eBPF Bridge & Pure ML
 type: application
-version: 4.0.0
-appVersion: "4.0.0"
+version: 5.0.0
+appVersion: "5.0.0"
 home: https://abhijeet5413.github.io/AegisOS/
 icon: https://abhijeet5413.github.io/AegisOS/favicon.svg
 sources:
@@ -12,10 +12,13 @@ keywords:
   - waf
   - web-application-firewall
   - api-security
+  - rasp
   - security
   - honeypot
   - self-healing
   - autoscaling
+  - envoy
+  - ebpf
   - owasp
   - devsecops
   - mape-k
@@ -38,10 +41,10 @@ annotations:
       url: https://abhijeet5413.github.io/AegisOS/benchmarks/
   artifacthub.io/changes: |
     - kind: added
-      description: Zero-Code Edge Protection Mode in Gateway (GATEWAY_INLINE_PROTECT=true)
+      description: High-performance Go Edge Gateway (gateway-go) with native HTTP/2 h2c, TLS hot-reload, ACME auto-TLS, and dual-window 128 KB head + 16 KB tail streaming inspection
     - kind: added
-      description: 36 ReDoS-verified OWASP rules + safe Base64/UTF-7/overlong-UTF8 canonicalization (95.20% GoTestWAF score, 100% True Negative)
-    - kind: changed
-      description: Raised default streaming body inspection window to 128 KB across Gateway and all SDKs
-    - kind: changed
-      description: Upgraded 100% signature-free Pure ML to 22 statistical & behavioral features (100% zero-day outlier recall)
+      description: Envoy HTTP ext_authz adapter (/api/v1/ext_authz) with ready-to-deploy Envoy config
+    - kind: added
+      description: Positive-Security OpenAPI 3.x request validator, BOLA/IDOR behavioral enumeration guard, and native GraphQL/gRPC/JSON-RPC parsers
+    - kind: added
+      description: Stateful multi-turn Shadow Honeypot, eBPF runtime alert bridge (Falco/Tetragon), Code-Sink RASP, Enterprise Java/Spring Boot SDK, opt-in LLM post-mortem advisor, and federated threat-intel sharing

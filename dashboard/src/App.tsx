@@ -100,6 +100,8 @@ export default function App() {
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [loginError, setLoginError] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
+  const [sandboxAvailable, setSandboxAvailable] = useState(false);
+  const [probeResult, setProbeResult] = useState<string>('');
 
   const [selectedService, setSelectedService] = useState<string>('*');
   const [state, setState] = useState<FullEngineState | null>(null);
@@ -108,6 +110,34 @@ export default function App() {
   const [trafficFilter, setTrafficFilter] = useState<TrafficFilter>('ALL');
   const [retrainingService, setRetrainingService] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    fetch(`${API_BASE}/health`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && d.readonly_demo) setSandboxAvailable(true);
+      })
+      .catch(() => {});
+  }, []);
+
+  const enterSandbox = async () => {
+    setLoggingIn(true);
+    setLoginError('');
+    try {
+      const resp = await fetch(`${API_BASE}/api/v1/auth/sandbox-token`, { method: 'POST' });
+      if (!resp.ok) {
+        setLoginError('Public Read-Only Sandbox is not enabled on this Engine.');
+        return;
+      }
+      const data = await resp.json();
+      sessionStorage.setItem(TOKEN_STORAGE_KEY, data.access_token);
+      setToken(data.access_token);
+    } catch {
+      setLoginError('Unable to reach AegisOS Engine.');
+    } finally {
+      setLoggingIn(false);
+    }
+  };
 
   const logout = useCallback(() => {
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
@@ -318,6 +348,16 @@ export default function App() {
             >
               {loggingIn ? 'Authenticating...' : 'Sign In to War Room'}
             </button>
+            {sandboxAvailable && (
+              <button
+                type="button"
+                disabled={loggingIn}
+                onClick={enterSandbox}
+                className="w-full py-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 font-semibold text-sm transition-colors"
+              >
+                Enter Public Read-Only Sandbox
+              </button>
+            )}
           </form>
         </div>
       </div>
@@ -346,8 +386,13 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-bold tracking-tight text-white">AegisOS</h1>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-                  v2.0 WAR ROOM
+                  v5.0 WAR ROOM
                 </span>
+                {state?.engine.readonly_demo && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    READ-ONLY SANDBOX
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-slate-400 hidden sm:block">
                 Multi-Service Autonomous Cyber-Immune &amp; Self-Healing Control Plane
@@ -457,6 +502,11 @@ export default function App() {
             trappedClients={state.trapped_clients}
             honeypotLogs={state.honeypot_logs}
             honeypotSpecs={state.honeypot_specs}
+            schemaViolations={state.schema_violations || []}
+            bolaAlerts={state.bola_alerts || []}
+            raspEvents={state.rasp_events || []}
+            schemas={state.engine.schemas || {}}
+            readonlyDemo={Boolean(state.engine.readonly_demo)}
             onCreateRule={async (payload) => {
               const r = await authFetch('/api/v1/rules', {
                 method: 'POST',
@@ -486,16 +536,24 @@ export default function App() {
               await authFetch(`/api/v1/clients/${encodeURIComponent(ip)}/release${q}`, { method: 'POST' });
               await fetchSnapshot();
             }}
-            onUploadSpec={async (svcName, specObj) => {
-              const r = await authFetch(`/api/v1/honeypot/specs/${encodeURIComponent(svcName)}`, {
+            onUploadSpec={async (svcName, specObj, mode) => {
+              const r = await authFetch(`/api/v1/schemas/${encodeURIComponent(svcName)}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ spec: specObj }),
+                body: JSON.stringify({ spec: specObj, mode }),
               });
               if (!r.ok) {
                 const err = await r.json().catch(() => ({}));
                 throw new Error(err.detail || 'Spec upload failed');
               }
+              await fetchSnapshot();
+            }}
+            onSetSchemaMode={async (svcName, mode) => {
+              await authFetch(`/api/v1/schemas/${encodeURIComponent(svcName)}/mode`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mode }),
+              });
               await fetchSnapshot();
             }}
           />
@@ -510,15 +568,35 @@ export default function App() {
             replicas={state.replicas}
             incidents={state.incidents}
             scalingEvents={state.scaling_events}
+            runtimeAlerts={state.runtime_alerts || []}
+            postmortems={state.postmortems || []}
+            llmAdvisor={state.engine.llm_advisor}
             services={state.services}
             avgMttr={state.gauges.avg_mttr}
             drivers={state.engine.drivers}
+            readonlyDemo={Boolean(state.engine.readonly_demo)}
             onUpdateService={async (svcName, patch) => {
               await authFetch(`/api/v1/services/${encodeURIComponent(svcName)}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(patch),
               });
+              await fetchSnapshot();
+            }}
+            onGeneratePostmortem={async (incidentId) => {
+              const r = await authFetch(`/api/v1/incidents/${incidentId}/postmortem`, { method: 'POST' });
+              if (!r.ok) {
+                const err = await r.json().catch(() => ({}));
+                throw new Error(err.detail || 'Post-mortem generation failed');
+              }
+              await fetchSnapshot();
+            }}
+            onSuggestRule={async (incidentId) => {
+              const r = await authFetch(`/api/v1/incidents/${incidentId}/suggest-rule`, { method: 'POST' });
+              if (!r.ok) {
+                const err = await r.json().catch(() => ({}));
+                throw new Error(err.detail || 'Rule suggestion failed');
+              }
               await fetchSnapshot();
             }}
           />
@@ -548,6 +626,46 @@ export default function App() {
           </Suspense>
         ) : (
           <>
+            {state.engine.readonly_demo && (
+              <section className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div>
+                  <span className="font-semibold text-emerald-300">Interactive Live Sandbox Mode:</span>{' '}
+                  <span className="text-slate-300">
+                    Destructive admin mutations are disabled. Trigger safe live Engine probes to inspect real-time decisions:
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {(
+                    [
+                      ['benign', 'Benign Request'],
+                      ['sqli', 'SQLi Probe'],
+                      ['xss', 'XSS Probe'],
+                      ['graphql_abuse', 'GraphQL Abuse'],
+                    ] as const
+                  ).map(([kind, label]) => (
+                    <button
+                      key={kind}
+                      onClick={async () => {
+                        const r = await authFetch('/api/v1/sandbox/probe', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ probe: kind }),
+                        });
+                        if (r.ok) {
+                          const d = await r.json();
+                          setProbeResult(`${label} -> ${d.decision} (${d.reason || 'clean'})`);
+                          fetchSnapshot();
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-mono"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {probeResult && <div className="w-full font-mono text-[11px] text-cyan-300">{probeResult}</div>}
+              </section>
+            )}
             <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
               <RadialGauge
                 label="CPU Load"

@@ -317,6 +317,88 @@ class KnowledgeStore:
                 updated_at DOUBLE PRECISION NOT NULL
             )
             """,
+            f"""
+            CREATE TABLE IF NOT EXISTS schema_violations (
+                id {pk},
+                service_name TEXT NOT NULL DEFAULT 'default',
+                client_ip TEXT DEFAULT '',
+                method TEXT NOT NULL,
+                path TEXT NOT NULL,
+                route_template TEXT DEFAULT '',
+                violation_type TEXT NOT NULL,
+                field_name TEXT DEFAULT '',
+                message TEXT NOT NULL,
+                severity TEXT NOT NULL DEFAULT 'medium',
+                mode TEXT NOT NULL DEFAULT 'monitor',
+                timestamp DOUBLE PRECISION NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_schema_viol_svc_ts ON schema_violations(service_name, timestamp DESC)",
+            f"""
+            CREATE TABLE IF NOT EXISTS bola_alerts (
+                id {pk},
+                service_name TEXT NOT NULL DEFAULT 'default',
+                actor_hash TEXT NOT NULL,
+                client_ip TEXT DEFAULT '',
+                route_template TEXT NOT NULL,
+                distinct_ids INTEGER NOT NULL DEFAULT 0,
+                sequential_steps INTEGER NOT NULL DEFAULT 0,
+                auth_probe_ratio DOUBLE PRECISION DEFAULT 0.0,
+                action TEXT NOT NULL DEFAULT 'rate_limit',
+                score DOUBLE PRECISION DEFAULT 0.0,
+                reason TEXT NOT NULL,
+                timestamp DOUBLE PRECISION NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_bola_svc_ts ON bola_alerts(service_name, timestamp DESC)",
+            f"""
+            CREATE TABLE IF NOT EXISTS runtime_alerts (
+                id {pk},
+                service_name TEXT NOT NULL DEFAULT 'default',
+                source TEXT NOT NULL,
+                rule_name TEXT NOT NULL,
+                severity TEXT NOT NULL DEFAULT 'high',
+                container_id TEXT DEFAULT '',
+                pod_name TEXT DEFAULT '',
+                process_name TEXT DEFAULT '',
+                summary TEXT NOT NULL,
+                remediation_action TEXT DEFAULT 'audit',
+                details_json TEXT DEFAULT '{{}}',
+                timestamp DOUBLE PRECISION NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_runtime_svc_ts ON runtime_alerts(service_name, timestamp DESC)",
+            f"""
+            CREATE TABLE IF NOT EXISTS rasp_events (
+                id {pk},
+                service_name TEXT NOT NULL DEFAULT 'default',
+                replica_id TEXT DEFAULT '',
+                sdk TEXT DEFAULT 'node',
+                sink_type TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'monitor',
+                blocked INTEGER NOT NULL DEFAULT 0,
+                anomaly_type TEXT DEFAULT '',
+                fingerprint TEXT DEFAULT '',
+                reason TEXT NOT NULL,
+                severity TEXT NOT NULL DEFAULT 'high',
+                timestamp DOUBLE PRECISION NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_rasp_svc_ts ON rasp_events(service_name, timestamp DESC)",
+            f"""
+            CREATE TABLE IF NOT EXISTS incident_postmortems (
+                id {pk},
+                incident_id INTEGER NOT NULL,
+                service_name TEXT NOT NULL DEFAULT 'default',
+                provider TEXT NOT NULL DEFAULT 'none',
+                summary TEXT NOT NULL,
+                root_cause TEXT DEFAULT '',
+                severity_assessment TEXT DEFAULT '',
+                remediation_json TEXT DEFAULT '[]',
+                created_at DOUBLE PRECISION NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_pm_inc ON incident_postmortems(incident_id, created_at DESC)",
         ]
         with self._session():
             if self.backend == "sqlite":
@@ -352,6 +434,10 @@ class KnowledgeStore:
                 ("honeypot_logs", "timestamp"),
                 ("autonomous_actions", "timestamp"),
                 ("db_telemetry", "timestamp"),
+                ("schema_violations", "timestamp"),
+                ("bola_alerts", "timestamp"),
+                ("runtime_alerts", "timestamp"),
+                ("rasp_events", "timestamp"),
             ):
                 cur = self._exec(f"DELETE FROM {tbl} WHERE {col} < ?", (cutoff,))
                 pruned[tbl] = max(0, cur.rowcount or 0)
@@ -951,3 +1037,277 @@ class KnowledgeStore:
                     (service_name, limit),
                 )
             return self._fetchall("SELECT * FROM db_telemetry ORDER BY id DESC LIMIT ?", (limit,))
+
+    def get_incident(self, incident_id: int) -> Optional[Dict[str, Any]]:
+        with self._session():
+            return self._fetchone("SELECT * FROM mttr_incidents WHERE id = ?", (int(incident_id),))
+
+    # ---- v5.0 Positive-Security Schema Violations ----
+    def record_schema_violation(
+        self,
+        *,
+        service_name: str,
+        client_ip: str,
+        method: str,
+        path: str,
+        route_template: str,
+        violation_type: str,
+        field_name: str,
+        message: str,
+        severity: str,
+        mode: str,
+    ) -> Dict[str, Any]:
+        ts = time.time()
+        sql = """
+            INSERT INTO schema_violations (
+                service_name, client_ip, method, path, route_template,
+                violation_type, field_name, message, severity, mode, timestamp
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        params = (
+            service_name,
+            client_ip[:64],
+            method[:16],
+            path[:256],
+            route_template[:256],
+            violation_type[:64],
+            field_name[:128],
+            message[:500],
+            severity[:16],
+            mode[:16],
+            ts,
+        )
+        with self._session():
+            if self.backend == "postgres":
+                row = self._fetchone(sql + " RETURNING *", params)
+                self._commit()
+                return row or {}
+            cur = self._exec(sql, params)
+            self._commit()
+            return self._fetchone("SELECT * FROM schema_violations WHERE id = ?", (cur.lastrowid,)) or {}
+
+    def list_schema_violations(self, limit: int = 60, service_name: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._session():
+            if service_name and service_name != "*":
+                return self._fetchall(
+                    "SELECT * FROM schema_violations WHERE service_name = ? ORDER BY id DESC LIMIT ?",
+                    (service_name, limit),
+                )
+            return self._fetchall("SELECT * FROM schema_violations ORDER BY id DESC LIMIT ?", (limit,))
+
+    # ---- v5.0 BOLA / IDOR Alerts ----
+    def record_bola_alert(
+        self,
+        *,
+        service_name: str,
+        actor_hash: str,
+        client_ip: str,
+        route_template: str,
+        distinct_ids: int,
+        sequential_steps: int,
+        auth_probe_ratio: float,
+        action: str,
+        score: float,
+        reason: str,
+    ) -> Dict[str, Any]:
+        ts = time.time()
+        sql = """
+            INSERT INTO bola_alerts (
+                service_name, actor_hash, client_ip, route_template, distinct_ids,
+                sequential_steps, auth_probe_ratio, action, score, reason, timestamp
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        params = (
+            service_name,
+            actor_hash[:64],
+            client_ip[:64],
+            route_template[:256],
+            int(distinct_ids),
+            int(sequential_steps),
+            round(float(auth_probe_ratio), 4),
+            action[:24],
+            round(float(score), 4),
+            reason[:500],
+            ts,
+        )
+        with self._session():
+            if self.backend == "postgres":
+                row = self._fetchone(sql + " RETURNING *", params)
+                self._commit()
+                return row or {}
+            cur = self._exec(sql, params)
+            self._commit()
+            return self._fetchone("SELECT * FROM bola_alerts WHERE id = ?", (cur.lastrowid,)) or {}
+
+    def list_bola_alerts(self, limit: int = 60, service_name: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._session():
+            if service_name and service_name != "*":
+                return self._fetchall(
+                    "SELECT * FROM bola_alerts WHERE service_name = ? ORDER BY id DESC LIMIT ?",
+                    (service_name, limit),
+                )
+            return self._fetchall("SELECT * FROM bola_alerts ORDER BY id DESC LIMIT ?", (limit,))
+
+    # ---- v5.0 eBPF Runtime Security Alerts (Falco / Cilium Tetragon) ----
+    def record_runtime_alert(
+        self,
+        *,
+        service_name: str,
+        source: str,
+        rule_name: str,
+        severity: str,
+        container_id: str,
+        pod_name: str,
+        process_name: str,
+        summary: str,
+        remediation_action: str,
+        details: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        ts = time.time()
+        sql = """
+            INSERT INTO runtime_alerts (
+                service_name, source, rule_name, severity, container_id, pod_name,
+                process_name, summary, remediation_action, details_json, timestamp
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        params = (
+            service_name,
+            source[:32],
+            rule_name[:128],
+            severity[:24],
+            container_id[:128],
+            pod_name[:128],
+            process_name[:128],
+            summary[:500],
+            remediation_action[:48],
+            json.dumps(details or {}),
+            ts,
+        )
+        with self._session():
+            if self.backend == "postgres":
+                row = self._fetchone(sql + " RETURNING *", params)
+                self._commit()
+            else:
+                cur = self._exec(sql, params)
+                self._commit()
+                row = self._fetchone("SELECT * FROM runtime_alerts WHERE id = ?", (cur.lastrowid,))
+            if row:
+                try:
+                    row["details"] = json.loads(row.pop("details_json") or "{}")
+                except Exception:
+                    row["details"] = {}
+            return row or {}
+
+    def list_runtime_alerts(self, limit: int = 60, service_name: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._session():
+            if service_name and service_name != "*":
+                rows = self._fetchall(
+                    "SELECT * FROM runtime_alerts WHERE service_name = ? ORDER BY id DESC LIMIT ?",
+                    (service_name, limit),
+                )
+            else:
+                rows = self._fetchall("SELECT * FROM runtime_alerts ORDER BY id DESC LIMIT ?", (limit,))
+            for r in rows:
+                try:
+                    r["details"] = json.loads(r.pop("details_json") or "{}")
+                except Exception:
+                    r["details"] = {}
+            return rows
+
+    # ---- v5.0 Code-Sink RASP Telemetry ----
+    def insert_rasp_events(
+        self, service_name: str, replica_id: str, sdk: str, events: List[Dict[str, Any]]
+    ) -> None:
+        if not events:
+            return
+        sql = self._q(
+            """
+            INSERT INTO rasp_events (
+                service_name, replica_id, sdk, sink_type, mode, blocked,
+                anomaly_type, fingerprint, reason, severity, timestamp
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """
+        )
+        rows = [
+            (
+                service_name,
+                replica_id[:64],
+                sdk[:24],
+                str(e.get("sink_type") or "sql")[:32],
+                str(e.get("mode") or "monitor")[:16],
+                1 if e.get("blocked") else 0,
+                str(e.get("anomaly_type") or "")[:64],
+                str(e.get("fingerprint") or "")[:256],
+                str(e.get("reason") or "")[:500],
+                str(e.get("severity") or "high")[:16],
+                float(e.get("timestamp") or time.time()),
+            )
+            for e in events
+        ]
+        with self._session():
+            cur = self._current_conn().cursor()
+            cur.executemany(sql, rows)
+            self._commit()
+
+    def list_rasp_events(self, limit: int = 60, service_name: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._session():
+            if service_name and service_name != "*":
+                rows = self._fetchall(
+                    "SELECT * FROM rasp_events WHERE service_name = ? ORDER BY id DESC LIMIT ?",
+                    (service_name, limit),
+                )
+            else:
+                rows = self._fetchall("SELECT * FROM rasp_events ORDER BY id DESC LIMIT ?", (limit,))
+            for r in rows:
+                r["blocked"] = bool(r.get("blocked"))
+            return rows
+
+    # ---- v5.0 Incident Post-Mortems (Opt-In LLM Advisor) ----
+    def save_postmortem(self, incident_id: int, service_name: str, pm: Dict[str, Any]) -> Dict[str, Any]:
+        ts = time.time()
+        sql = """
+            INSERT INTO incident_postmortems (
+                incident_id, service_name, provider, summary, root_cause,
+                severity_assessment, remediation_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        params = (
+            int(incident_id),
+            service_name,
+            str(pm.get("provider") or "none")[:32],
+            str(pm.get("summary") or "")[:2000],
+            str(pm.get("root_cause") or "")[:2000],
+            str(pm.get("severity_assessment") or "")[:32],
+            json.dumps(pm.get("remediation_steps") or []),
+            ts,
+        )
+        with self._session():
+            if self.backend == "postgres":
+                row = self._fetchone(sql + " RETURNING *", params)
+                self._commit()
+            else:
+                cur = self._exec(sql, params)
+                self._commit()
+                row = self._fetchone("SELECT * FROM incident_postmortems WHERE id = ?", (cur.lastrowid,))
+            if row:
+                try:
+                    row["remediation_steps"] = json.loads(row.pop("remediation_json") or "[]")
+                except Exception:
+                    row["remediation_steps"] = []
+            return row or {}
+
+    def list_postmortems(self, limit: int = 30, service_name: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._session():
+            if service_name and service_name != "*":
+                rows = self._fetchall(
+                    "SELECT * FROM incident_postmortems WHERE service_name = ? ORDER BY id DESC LIMIT ?",
+                    (service_name, limit),
+                )
+            else:
+                rows = self._fetchall("SELECT * FROM incident_postmortems ORDER BY id DESC LIMIT ?", (limit,))
+            for r in rows:
+                try:
+                    r["remediation_steps"] = json.loads(r.pop("remediation_json") or "[]")
+                except Exception:
+                    r["remediation_steps"] = []
+            return rows

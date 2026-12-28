@@ -36,6 +36,18 @@ class ServiceSecurityConfig:
     rule_governance: str = "shadow"  # auto_deploy | shadow | approval_required
     shadow_rule_duration_sec: float = 300.0
     default_action: str = "honeypot"  # honeypot | block
+    # v5.0 Positive-Security Schema, BOLA/IDOR, GraphQL/gRPC & Runtime eBPF Remediation
+    schema_mode: str = "monitor"  # off | monitor | enforce
+    bola_enabled: bool = True
+    bola_action: str = "rate_limit"  # monitor | rate_limit | block | honeypot
+    graphql_max_depth: int = 8
+    graphql_max_aliases: int = 12
+    graphql_max_fields: int = 64
+    graphql_max_batch: int = 10
+    graphql_block_introspection: bool = False
+    runtime_remediation_mode: str = "audit"  # audit | dry_run | autonomous
+    runtime_remediation_cooldown_sec: float = 60.0
+    runtime_max_remediations_per_hour: int = 5
 
 
 @dataclass
@@ -112,6 +124,17 @@ class ServiceConfig:
                 "rule_governance": self.security.rule_governance,
                 "shadow_rule_duration_sec": self.security.shadow_rule_duration_sec,
                 "default_action": self.security.default_action,
+                "schema_mode": self.security.schema_mode,
+                "bola_enabled": self.security.bola_enabled,
+                "bola_action": self.security.bola_action,
+                "graphql_max_depth": self.security.graphql_max_depth,
+                "graphql_max_aliases": self.security.graphql_max_aliases,
+                "graphql_max_fields": self.security.graphql_max_fields,
+                "graphql_max_batch": self.security.graphql_max_batch,
+                "graphql_block_introspection": self.security.graphql_block_introspection,
+                "runtime_remediation_mode": self.security.runtime_remediation_mode,
+                "runtime_remediation_cooldown_sec": self.security.runtime_remediation_cooldown_sec,
+                "runtime_max_remediations_per_hour": self.security.runtime_max_remediations_per_hour,
             },
             "performance": {
                 "slow_endpoint_p95_ms": self.performance.slow_endpoint_p95_ms,
@@ -173,6 +196,17 @@ class ServiceConfig:
                 default_action=str(
                     sec.get("default_action", os.getenv("AEGIS_DEFAULT_RULE_ACTION", "honeypot"))
                 ).lower(),
+                schema_mode=str(sec.get("schema_mode", "monitor")).lower(),
+                bola_enabled=bool(sec.get("bola_enabled", True)),
+                bola_action=str(sec.get("bola_action", "rate_limit")).lower(),
+                graphql_max_depth=int(sec.get("graphql_max_depth", 8)),
+                graphql_max_aliases=int(sec.get("graphql_max_aliases", 12)),
+                graphql_max_fields=int(sec.get("graphql_max_fields", 64)),
+                graphql_max_batch=int(sec.get("graphql_max_batch", 10)),
+                graphql_block_introspection=bool(sec.get("graphql_block_introspection", False)),
+                runtime_remediation_mode=str(sec.get("runtime_remediation_mode", "audit")).lower(),
+                runtime_remediation_cooldown_sec=float(sec.get("runtime_remediation_cooldown_sec", 60.0)),
+                runtime_max_remediations_per_hour=int(sec.get("runtime_max_remediations_per_hour", 5)),
             ),
             performance=ServicePerformanceConfig(
                 slow_endpoint_p95_ms=float(perf.get("slow_endpoint_p95_ms", 250.0)),
@@ -232,9 +266,13 @@ class EngineConfig:
     redis_url: str = ""
     redis_key_prefix: str = "aegis"
 
-    # Open Threat-Intelligence CIDR/IP Feeds (zero paid API keys)
+    # Open Threat-Intelligence CIDR/IP Feeds & Opt-In Federated Sharing (zero paid API keys)
     threat_feeds: List[str] = field(default_factory=list)
+    peer_feeds: List[str] = field(default_factory=list)
     threat_feed_refresh_sec: float = 3600.0
+    federated_export_enabled: bool = False
+    federated_hmac_secret: str = ""
+    readonly_demo: bool = False
 
     # Monitor & Orchestration global loop timings
     health_poll_interval_sec: float = 2.0
@@ -358,9 +396,16 @@ def load_config(config_file: Optional[str] = None) -> EngineConfig:
         redis_url=os.getenv("REDIS_URL", str(rd_cfg.get("url", ""))),
         redis_key_prefix=os.getenv("REDIS_KEY_PREFIX", str(rd_cfg.get("key_prefix", "aegis"))),
         threat_feeds=_parse_str_list(os.getenv("AEGIS_THREAT_FEEDS") or sec_cfg.get("threat_feeds") or []),
+        peer_feeds=_parse_str_list(os.getenv("AEGIS_PEER_FEEDS") or sec_cfg.get("peer_feeds") or []),
         threat_feed_refresh_sec=float(
             os.getenv("AEGIS_THREAT_FEED_REFRESH_SEC", str(sec_cfg.get("threat_feed_refresh_sec", 3600.0)))
         ),
+        federated_export_enabled=str(
+            os.getenv("AEGIS_FEDERATED_EXPORT_ENABLED", str(sec_cfg.get("federated_export_enabled", "false")))
+        ).lower()
+        == "true",
+        federated_hmac_secret=os.getenv("AEGIS_FEDERATED_HMAC_SECRET", str(sec_cfg.get("federated_hmac_secret", ""))),
+        readonly_demo=str(os.getenv("AEGIS_READONLY_DEMO", "false")).lower() == "true",
         health_poll_interval_sec=float(os.getenv("HEALTH_POLL_INTERVAL_SEC", "2.0")),
         control_loop_interval_sec=float(os.getenv("CONTROL_LOOP_INTERVAL_SEC", "1.5")),
         max_tracked_clients=int(os.getenv("MAX_TRACKED_CLIENTS", "25000")),

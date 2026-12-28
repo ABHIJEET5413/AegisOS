@@ -407,7 +407,9 @@ class AegisWSGIMiddleware:
         base_ct = content_type.split(";")[0].strip()
         is_binary = any(base_ct.startswith(p) for p in BINARY_PREFIXES)
         is_multipart = "multipart/form-data" in content_type
-        peek_limit = min(self.max_inspect_bytes, 32768) if is_multipart else self.max_inspect_bytes
+        head_limit = min(self.max_inspect_bytes, 32768) if is_multipart else self.max_inspect_bytes
+        tail_limit = 0 if is_multipart else 16384
+        peek_limit = head_limit + tail_limit
 
         peeked_bytes = b""
         if method in ("POST", "PUT", "PATCH", "DELETE") and not is_binary and "wsgi.input" in environ:
@@ -531,9 +533,10 @@ class AegisWSGIMiddleware:
                     "method": method,
                     "path": path,
                     "query_string": query_string[: self.max_inspect_bytes],
-                    "body_preview": body_text[: self.max_inspect_bytes],
+                    "body_preview": body_text[: self.max_inspect_bytes + 16384],
                     "user_agent": user_agent[:512],
                     "headers_preview": headers_preview,
+                    "content_type": headers.get("content-type", ""),
                     "header_count": header_count,
                     "content_length": eff_content_len,
                     "replica_id": self.replica_id,

@@ -139,6 +139,36 @@ class EngineMetrics:
             ["service", "feed"],
             registry=self.registry,
         )
+        self.schema_violations_total = Counter(
+            "aegis_schema_violations_total",
+            "Total OpenAPI positive-security schema violations",
+            ["service", "violation_type", "mode"],
+            registry=self.registry,
+        )
+        self.bola_alerts_total = Counter(
+            "aegis_bola_alerts_total",
+            "Total BOLA/IDOR cross-object enumeration detections",
+            ["service", "action"],
+            registry=self.registry,
+        )
+        self.protocol_blocks_total = Counter(
+            "aegis_protocol_blocks_total",
+            "Total GraphQL/gRPC/JSON-RPC protocol guard detections",
+            ["service", "protocol", "rule_id"],
+            registry=self.registry,
+        )
+        self.runtime_alerts_total = Counter(
+            "aegis_runtime_alerts_total",
+            "Total eBPF runtime security alerts ingested (Falco/Tetragon)",
+            ["service", "source", "severity"],
+            registry=self.registry,
+        )
+        self.rasp_events_total = Counter(
+            "aegis_rasp_events_total",
+            "Total SDK code-sink RASP detections (SQL structure / process spawn)",
+            ["service", "sink_type", "mode"],
+            registry=self.registry,
+        )
 
     def render_prometheus(self) -> bytes:
         return generate_latest(self.registry)

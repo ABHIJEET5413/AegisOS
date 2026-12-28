@@ -1,17 +1,12 @@
-# AegisOS v4.0 Production Deployment Guide
+# AegisOS v5.0 Production Deployment Guide
 
 ## 1. Quick Credential & Config Bootstrap (`aegis` CLI)
 
-AegisOS enforces **fail-closed authentication** in production mode (`AEGIS_ENV=production`). Use the built-in `aegis` CLI to generate cryptographically strong scoped credentials and a starter `aegis.yaml`, then verify configuration & ReDoS safety:
+AegisOS enforces **fail-closed authentication** in production mode (`AEGIS_ENV=production`). Generate cryptographically strong scoped credentials and validate your config:
 
 ```bash
 pip install -e .
 aegis init --service billing-api --driver docker --port 8000
-aegis doctor --config aegis.yaml --env-file .env
-```
-
-Or check a live deployment (verifying `/health` + unauthenticated `401` rejection across Engine and Gateway):
-```bash
 aegis doctor --config aegis.yaml --env-file .env --check-live
 ```
 
@@ -19,16 +14,16 @@ aegis doctor --config aegis.yaml --env-file .env --check-live
 
 ## 2. Docker Compose Deployment
 
-### Core Stack (Embedded SQLite WAL)
-Starts the Autonomous Engine (`:9000`), Dynamic Shadow Honeypot (internal `:5000`), Multi-Service Streaming Gateway (`:8080`, internal control `:8081`), and War Room Dashboard (`:3001`):
+### Core Stack (Go Edge Gateway + Engine + Stateful Honeypot + War Room)
+Starts the Autonomous Engine (`:9000`), Stateful Dynamic Shadow Honeypot (`:5000`), **Go Edge Gateway (`gateway-go`, `:8080` HTTP/1.1 + HTTP/2 `h2c` + TLS, internal control `:8081`)**, and War Room Dashboard (`:3001`):
 
 ```bash
 docker compose up -d --build
 ```
 
-### High-Availability Profile (Pooled PostgreSQL + Redis)
-Enable distributed rate limiting, shared trap synchronization across replicas/Engines, and `psycopg_pool.ConnectionPool` PostgreSQL persistence:
+To switch to the Node.js streaming gateway instead of `gateway-go`, set `AEGIS_GATEWAY_DOCKERFILE=gateway/Dockerfile`.
 
+### High-Availability Profile (Pooled PostgreSQL 16 + Redis 7)
 ```bash
 # In .env:
 #   REDIS_URL=redis://redis:6379/0
@@ -38,94 +33,54 @@ Enable distributed rate limiting, shared trap synchronization across replicas/En
 docker compose --profile ha up -d --build
 ```
 
-### Multi-Service Gateway Routing (`host_match` & `path_prefix`)
-Configure per-service host/path routing in `aegis.yaml` so one Gateway fronts an entire microservice fleet with independent scaling and pool-isolated retries:
-
-```yaml
-services:
-  billing-api:
-    driver: docker
-    host_match: ["billing.example.com"]
-    path_prefix: "/billing"
-    internal_port: 4001
-  orders-api:
-    driver: docker
-    path_prefix: "/orders"
-    internal_port: 4002
+### Envoy `ext_authz` Profile
+```bash
+docker compose --profile envoy up -d --build
 ```
+See [deploy/envoy/README.md](../deploy/envoy/README.md) for configuring `envoy.filters.http.ext_authz` with `POST /api/v1/ext_authz`.
 
-### Zero-Code Edge Protection Mode (Protect Any Language Without SDK Edits)
-Set `GATEWAY_INLINE_PROTECT=true` and `INITIAL_UPSTREAMS` in `.env` to protect any Java, Rust, PHP, Ruby, .NET, or legacy HTTP service directly at the Gateway edge (`:8080`) with zero application code changes:
+### Public Read-Only Live Sandbox (`deploy/sandbox/`)
+Launch an isolated public sandbox with `AEGIS_READONLY_DEMO=true` (disables all destructive admin mutations while allowing visitors to inspect the War Room and trigger safe benign/attack probes):
 
 ```bash
-# In .env:
-#   GATEWAY_INLINE_PROTECT=true
-#   INITIAL_UPSTREAMS=http://your-service:8000
-docker compose up -d --build
-```
-
-### Standalone Single-Container Engine + War Room
-```bash
-docker build -f Dockerfile.standalone -t aegis-os/autonomous-engine:4.0.0 .
-docker run -d \
-  -p 9000:9000 -p 3001:3001 \
-  -e AEGIS_ENV=production \
-  -e AEGIS_SDK_API_KEY="$AEGIS_SDK_API_KEY" \
-  -e AEGIS_ADMIN_API_KEY="$AEGIS_ADMIN_API_KEY" \
-  -e AEGIS_HONEYPOT_API_KEY="$AEGIS_HONEYPOT_API_KEY" \
-  -e CORS_ORIGINS="http://localhost:3001" \
-  aegis-os/autonomous-engine:4.0.0
+docker compose -f deploy/sandbox/docker-compose.sandbox.yml up -d --build
 ```
 
 ---
 
-## 3. Kubernetes Deployment (Helm Chart or Hardened Kustomize)
+## 3. Kubernetes Deployment (Helm Chart v5.0 & eBPF Runtime Integration)
 
-### Option A: Official Helm Chart (`deploy/helm/aegis-os/`)
-
-Supports both standalone PVC mode and stateless Redis + Pooled PostgreSQL HA mode, with `readOnlyRootFilesystem`, `PodDisruptionBudget`, `NetworkPolicy`, `HPA`, `Ingress`, RBAC, and Prometheus `ServiceMonitor`:
+### Official Helm Chart (`deploy/helm/aegis-os/`)
+Supports `gateway.implementation: go | node`, optional `envoyExtAuthz.enabled=true`, standalone PVC mode, and stateless Redis + Pooled PostgreSQL HA mode with `readOnlyRootFilesystem`, `PodDisruptionBudget`, `NetworkPolicy`, `HPA`, `Ingress`, RBAC, and Prometheus `ServiceMonitor`:
 
 ```bash
-# Standalone with persistent volumes for /app/data and /app/models
+# Default Go Edge Gateway + PVC persistence
 helm upgrade --install aegis deploy/helm/aegis-os \
   --namespace aegis-system --create-namespace \
-  --set credentials.existingSecret=aegis-credentials
+  --set credentials.existingSecret=aegis-credentials \
+  --set gateway.implementation=go
 
-# Stateless Multi-Replica HA Mode (PostgreSQL + Redis + HPA + ServiceMonitor)
+# Stateless HA Mode + Envoy ext_authz ConfigMap + ServiceMonitor
 helm upgrade --install aegis deploy/helm/aegis-os \
   --namespace aegis-system --create-namespace \
   --set credentials.existingSecret=aegis-credentials \
   --set storage.databaseUrl="postgresql://aegis:PASS@postgres:5432/aegis" \
   --set redis.url="redis://redis:6379/0" \
   --set engine.hpa.enabled=true \
+  --set envoyExtAuthz.enabled=true \
   --set serviceMonitor.enabled=true
 ```
 
-### Option B: Hardened Kustomize Manifests (`deploy/kubernetes/`)
-
-Includes PVCs (`pvc.yaml`), `PodDisruptionBudget` (`pdb.yaml`), `NetworkPolicy` isolating Honeypot `:5000` and Gateway Control `:8081` (`networkpolicy.yaml`), `HPA` (`hpa.yaml`), and least-privilege RBAC (`rbac.yaml`):
-
-```bash
-kubectl apply -f deploy/kubernetes/namespace.yaml
-kubectl create secret generic aegis-credentials \
-  --namespace aegis-system \
-  --from-literal=AEGIS_SDK_API_KEY="$AEGIS_SDK_API_KEY" \
-  --from-literal=AEGIS_ADMIN_API_KEY="$AEGIS_ADMIN_API_KEY" \
-  --from-literal=AEGIS_HONEYPOT_API_KEY="$AEGIS_HONEYPOT_API_KEY" \
-  --from-literal=AEGIS_GATEWAY_CONTROL_TOKEN="$AEGIS_GATEWAY_CONTROL_TOKEN" \
-  --from-literal=AEGIS_JWT_SECRET="$AEGIS_JWT_SECRET"
-
-kubectl apply -k deploy/kubernetes/
-```
-
-Label protected workload Pods with `aegis.os/protected: "true"` so the default `NetworkPolicy` permits silent attacker rerouting into the isolated Shadow Honeypot.
+### eBPF Runtime Security Alert Bridge (Falco & Cilium Tetragon)
+Forward kernel-level shell-spawn and credential-read alerts into AegisOS Pillar 3 (`POST /api/v1/runtime/alerts`, `audit | dry_run | autonomous`):
+- **Falco Sidekick**: see [deploy/kubernetes/falco-sidekick-values.yaml](../deploy/kubernetes/falco-sidekick-values.yaml)
+- **Cilium Tetragon**: apply [deploy/kubernetes/tetragon-tracingpolicy.yaml](../deploy/kubernetes/tetragon-tracingpolicy.yaml)
 
 ---
 
-## 4. Threat-Intelligence Feeds, Observability & Alerting
+## 4. Opt-In Intelligence, Threat Feeds & Observability
 
-- **Open Threat-Intelligence CIDR/IP Feeds**: Set `AEGIS_THREAT_FEEDS` to a comma-separated list of local file paths or HTTP(S) plain-text feeds (e.g., FireHOL Level 1, Spamhaus DROP/EDROP, CrowdSec lists) and `AEGIS_THREAT_FEED_REFRESH_SEC=3600`. Feeds refresh atomically in the background and fail open on network errors.
-- **Per-Service Enforcement Mode**: Set `AEGIS_DEFAULT_RULE_ACTION=honeypot` (default active deception) or `AEGIS_DEFAULT_RULE_ACTION=block` (strict per-request `403 Forbidden`, also used for external WAF benchmarking via `python benchmarks/run_gotestwaf.py`).
-- **Prometheus Scraping**: Engine exposes `/metrics` on `:9000` (including `aegis_threat_feed_blocks_total` and optional Helm `ServiceMonitor`); SDKs expose `/_aegis/metrics`.
-- **OpenTelemetry**: Set `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318/v1/traces`.
-- **Alert Routing**: Set any combination of `SLACK_WEBHOOK_URL`, `DISCORD_WEBHOOK_URL`, `PAGERDUTY_ROUTING_KEY`, or `ALERT_WEBHOOK_URL` + `ALERT_WEBHOOK_SECRET` (HMAC-SHA256 signed via `X-Aegis-Signature-256`).
+- **Open Threat-Intelligence Feeds**: Set `AEGIS_THREAT_FEEDS` (FireHOL, Spamhaus DROP/EDROP, CrowdSec, local `.netset`) and optional HMAC-signed peer feeds (`AEGIS_PEER_FEEDS` + `AEGIS_FEDERATED_SECRET`).
+- **Opt-In Federated Threat Export** (`AEGIS_FEDERATED_EXPORT_ENABLED=false` default): Enables authenticated `GET /api/v1/threat-intel/export?format=stix|compact` exporting only PII-scrubbed, honeypot-confirmed IPs and SHA-256 payload fingerprints.
+- **Opt-In Local/Cloud LLM Post-Mortem Advisor** (`AEGIS_LLM_PROVIDER=none` default): Set `AEGIS_LLM_PROVIDER=ollama` (`AEGIS_OLLAMA_URL`, `AEGIS_OLLAMA_MODEL`) for 100% local zero-paid-API incident post-mortems and ReDoS-gated `pending_review` draft virtual patches, or `AEGIS_LLM_PROVIDER=gemini` with `GEMINI_API_KEY`.
+- **Prometheus & OpenTelemetry**: Scrape Engine `/metrics` (`:9000`), Go Edge Gateway `/metrics` (`:8081`), and SDK `/_aegis/metrics`; set `OTEL_EXPORTER_OTLP_ENDPOINT` for OTLP traces and `SLACK_WEBHOOK_URL` / `DISCORD_WEBHOOK_URL` / `PAGERDUTY_ROUTING_KEY` / `ALERT_WEBHOOK_URL` for alerts.

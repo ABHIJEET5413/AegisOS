@@ -1,0 +1,32 @@
+{{- if .Values.envoyExtAuthz.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "aegis-os.fullname" . }}-envoy-ext-authz
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "aegis-os.labels" . | nindent 4 }}
+data:
+  ext-authz-filter.yaml: |
+    name: envoy.filters.http.ext_authz
+    typed_config:
+      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
+      transport_api_version: V3
+      failure_mode_allow: {{ .Values.envoyExtAuthz.failureModeAllow }}
+      with_request_body:
+        max_request_bytes: 131072
+        allow_partial_message: true
+        pack_as_bytes: false
+      http_service:
+        server_uri:
+          uri: "http://{{ include "aegis-os.fullname" . }}-engine.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.engine.port }}"
+          cluster: aegis_engine
+          timeout: {{ printf "%.3fs" (divf .Values.envoyExtAuthz.timeoutMs 1000) }}
+        path_prefix: /api/v1/ext_authz
+        authorization_response:
+          allowed_upstream_headers:
+            patterns:
+              - exact: x-aegis-decision
+              - exact: x-aegis-route
+              - exact: x-aegis-threat-score
+{{- end }}

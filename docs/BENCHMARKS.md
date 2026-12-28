@@ -1,6 +1,6 @@
-# AegisOS v4.0 — Empirical Performance & Scientifically Honest Security Benchmarks
+# AegisOS v5.0 — Empirical Performance & Scientifically Honest Security Benchmarks
 
-> All metrics below were measured live on this workstation against **AegisOS v4.0** (single-pass `PreparedRequest` canonicalization with overlong UTF-8, UTF-7, and safe Base64 token extraction, O(n) SQLi/XSS lexical tokenizer, 36 ReDoS-verified OWASP rules, **22-feature 100% pure unsupervised `IsolationForest` with zero regex/tokenizer leakage**, compiled lock-free tree traversal, short-TTL burst verdict cache, open threat-intelligence CIDR feeds, Zero-Code Edge Gateway Mode, pooled PostgreSQL / SQLite WAL, Redis HA sync, and 128 KB Node.js / Python / Go SDKs).
+> All metrics below were measured live on this workstation against **AegisOS v5.0** (**Go Edge Gateway `gateway-go`** with HTTP/2 `h2c` & dual-window 128 KB head + 16 KB tail peek, Envoy `ext_authz`, Positive-Security OpenAPI 3.x validator, BOLA/IDOR behavioral guard, native GraphQL/gRPC/JSON-RPC parsers, Code-Sink RASP, Enterprise Java/Spring Boot SDK, Stateful Multi-Turn Shadow Honeypot, eBPF Falco/Tetragon bridge, **22-feature 100% pure unsupervised `IsolationForest` with zero regex/tokenizer leakage**, compiled lock-free tree traversal, pooled PostgreSQL / SQLite WAL, and Redis HA sync).
 
 ---
 
@@ -10,9 +10,21 @@ Measured across **300 warm requests** per stack (bare framework vs. AegisOS SDK 
 
 | SDK Ecosystem | Baseline Mean | With AegisOS SDK | **Added Overhead (Mean)** | **Added Overhead (p50)** | **Added Overhead (p95)** | 1.5 MB Upload SHA-256 | Gate (< 0.5 ms) |
 |---|---:|---:|---:|---:|---:|---:|---|
-| **Node.js / Express (`aegis-sdk-node`)** | 1.068 ms | 1.188 ms | **+0.12 ms** | **+0.073 ms** | **+0.214 ms** | PASS (149.81 ms) | **PASS** |
-| **Python / FastAPI (`aegis-sdk-python`)** | 1.214 ms | 0.857 ms | **+0.0 ms** | **+0.0 ms** | **+0.0 ms** | PASS (357.28 ms) | **PASS** |
-| **Go `net/http` (`sdk/go`, `golang:1.22` `-bench=.`)** | — | 0.293 ms/op | **0.293 ms/op** (`292,740 ns/op`, `2,520 B/op`, `27 allocs/op`) | — | — | PASS (1.5 MB race test) | **PASS** |
+| **Node.js / Express (`aegis-sdk-node`)** | 0.608 ms | 0.934 ms | **+0.326 ms** | **+0.308 ms** | **+0.655 ms** | PASS (113.83 ms) | **PASS** |
+| **Python / FastAPI (`aegis-sdk-python`)** | 0.59 ms | 0.804 ms | **+0.214 ms** | **+0.236 ms** | **+0.402 ms** | PASS (343.37 ms) | **PASS** |
+| **Go `net/http` (`sdk/go`, `golang:1.22` `-bench=.`)** | — | 0.112 ms/op | **0.112 ms/op** (`111,898 ns/op`, `2,174 B/op`, `27 allocs/op`) | — | — | PASS (1.5 MB race test) | **PASS** |
+
+---
+
+## 1b. Go Edge Gateway (`gateway-go`) vs Node.js Gateway (`gateway/`) — Live Zero-Code Edge Comparison
+
+Head-to-head apples-to-apples benchmark: **2,000 concurrent keep-alive requests** (`concurrency = 32`) in Zero-Code Edge Protection Mode (`GATEWAY_INLINE_PROTECT=true`, dual-window 128 KB head + 16 KB tail inspection) fronting the exact same bare HTTP backend:
+
+| Edge Gateway Implementation | Throughput (RPS) | Mean Latency | p50 Latency | p95 Latency | p99 Latency | Protocol Support |
+|---|---:|---:|---:|---:|---:|---|
+| **Go Edge Gateway (`gateway-go`)** | **3249.2 req/s** | **9.76 ms** | **8.592 ms** | **18.715 ms** | **22.241 ms** | HTTP/1.1 · HTTP/2 `h2c` · TLS Hot-Reload · ACME · gRPC · WS (`go test -bench=.`: **0.084 ms/op**, `16,304 B/op`) |
+| **Node.js Gateway (`gateway/`)** | 1660.1 req/s | 19.156 ms | 17.757 ms | 34.452 ms | 53.091 ms | HTTP/1.1 · WebSockets · SSE |
+| **Go vs Node Speedup** | **1.96x throughput** | — | — | — | — | — |
 
 ---
 
@@ -22,18 +34,18 @@ Measured against a single authenticated Engine process (`uvicorn`) under concurr
 
 | Workload | Measured Throughput / Latency | Hard Performance Gate |
 |---|---|---|
-| **Vectorized Telemetry Ingestion** (60 concurrent batches × 40 events = 2400 events) | **6439.6 events/sec** (batch p50: **85.07 ms**, p95: **146.88 ms**) | **PASS** (> 4,000 events/sec) |
-| **Concurrent Uncached `/api/v1/inspect`** (200 distinct concurrent requests — zero cache hits) | **656.7 req/sec** (p50: **22.21 ms**, p95: **27.91 ms**) | **PASS** (p50 < 35 ms, p95 < 100 ms, > 300 req/s) |
-| **Concurrent Burst `/api/v1/inspect`** (200 identical burst probes — short-TTL verdict cache) | **1076.7 req/sec** (p50: **13.41 ms**, p95: **17.67 ms**) | **PASS** (zero fail-open risk vs 200 ms SDK timeout) |
-| **Concurrent `/health` Responsiveness During Load** | p50: **7.58 ms**, p95: **17.55 ms** | **PASS** (p95 < 35 ms) |
-| **Compiled 22-Feature Pure `IsolationForest` Batch Inference (790 events)** | **38.28 ms total** (**0.0485 ms / event**) | **PASS** (< 0.12 ms / event) |
+| **Vectorized Telemetry Ingestion** (60 concurrent batches × 40 events = 2400 events) | **6241.2 events/sec** (batch p50: **80.55 ms**, p95: **146.17 ms**) | **PASS** (> 4,000 events/sec) |
+| **Concurrent Uncached `/api/v1/inspect`** (200 distinct concurrent requests — zero cache hits) | **809.3 req/sec** (p50: **18.35 ms**, p95: **21 ms**) | **PASS** (p50 < 35 ms, p95 < 100 ms, > 300 req/s) |
+| **Concurrent Burst `/api/v1/inspect`** (200 identical burst probes — short-TTL verdict cache) | **1350 req/sec** (p50: **10.72 ms**, p95: **15.17 ms**) | **PASS** (zero fail-open risk vs 200 ms SDK timeout) |
+| **Concurrent `/health` Responsiveness During Load** | p50: **4.76 ms**, p95: **12.19 ms** | **PASS** (p95 < 35 ms) |
+| **Compiled 22-Feature Pure `IsolationForest` Batch Inference (790 events)** | **24.07 ms total** (**0.0305 ms / event**) | **PASS** (< 0.12 ms / event) |
 
 ---
 
 ## 3. Scientifically Honest 4-Layer Adversarial Evasion & Benign Edge-Case Matrix
 
 Evaluated on **790 held-out requests** (**450 unseen hard benign requests** across 9 categories + **340 adversarial evasion & zero-day payloads** across 11 categories). Each layer is measured strictly in isolation:
-- **Layer 1a (`OWASP Heuristic Rules Only`)**: Multi-pass canonicalizer + 36 ReDoS-verified OWASP rules (no tokenizer, no ML).
+- **Layer 1a (`OWASP Heuristic Rules Only`)**: Multi-pass canonicalizer + ReDoS-verified OWASP rules (no tokenizer, no ML).
 - **Layer 1b (`O(n) SQLi/XSS Lexical Tokenizer Only`)**: Multi-pass canonicalizer + deterministic lexical grammar parser (`tokenizer.py`).
 - **Layer 2 (`Pure Unsupervised IsolationForest ML Only`)**: **22 purely statistical, structural, encoding, and behavioral features — ZERO regexes, ZERO attack keywords, ZERO tokenizer scores.**
 - **Full Hybrid**: Layer 1a + Layer 1b + Layer 2 combined.
@@ -81,16 +93,16 @@ Evaluated on **790 held-out requests** (**450 unseen hard benign requests** acro
 
 ## 4. Enterprise Security, Zero-Code Edge & HA Verification Summary
 
-- **Zero Fail-Open Bottleneck**: Single-pass `PreparedRequest` + bit-exact compiled 22-feature `IsolationForest` tree walker keeps 200 concurrent distinct `/api/v1/inspect` calls at **22.21 ms p50 / 27.91 ms p95** (strictly under the 200 ms SDK `inspectTimeoutMs`).
-- **Default 128 KB Deep Inspection & Multi-MB Streaming Parity (Gateway, Node, Python ASGI/WSGI, Go)**: Default `maxInspectBytes = 131072` (128 KB, Cloudflare parity) catches padded SQLi/XSS/RCE payloads while 1.5 MB benign JSON and binary multipart uploads pass SHA-256 byte-for-byte intact.
-- **Zero-Code Edge Protection Mode (`GATEWAY_INLINE_PROTECT=true`)**: Protects any backend language (Java, Rust, PHP, Ruby, .NET) directly at the Gateway edge with full rule hot-push, safe caching, rate limiting, 128 KB streaming peek, and silent Shadow Honeypot proxying.
-- **Open Threat-Intelligence Feeds**: Lock-free IPv4/IPv6 CIDR matching (`AEGIS_THREAT_FEEDS`), atomic background refresh, fail-open error isolation, and Prometheus `aegis_threat_feed_blocks_total` instrumentation.
+- **Zero Fail-Open Bottleneck**: Single-pass `PreparedRequest` + bit-exact compiled 22-feature `IsolationForest` tree walker keeps 200 concurrent distinct `/api/v1/inspect` calls at **18.35 ms p50 / 21 ms p95** (strictly under the 200 ms SDK `inspectTimeoutMs`).
+- **Dual-Window 128 KB Head + 16 KB Tail Streaming Inspection (Go Edge Gateway, Node Gateway, Node/Python/Go/Java SDKs)**: Closes trailing padded-body blind spots while streaming multi-MB JSON & binary multipart uploads SHA-256 byte-for-byte intact in O(1) RAM.
+- **Full API Protocol Coverage**: Positive-Security OpenAPI 3.x schema validation, BOLA/IDOR behavioral enumeration guard, linear-time GraphQL AST complexity/introspection/batching guard, gRPC / Protobuf wire-string inspection, JSON-RPC 2.0 inspection, and Envoy `ext_authz` integration.
+- **Defense in Depth**: Opt-in Code-Sink RASP (SQL structure guard + subprocess spawn guard), Stateful Multi-Turn Shadow Honeypot, eBPF runtime alert bridge (Falco + Cilium Tetragon), opt-in local/cloud LLM post-mortem advisor (`none` default), and opt-in HMAC-signed federated threat-intel sharing.
 
 ---
 
-## 5. External Open-Source WAF Benchmark (`wallarm/gotestwaf` — Unmodified Live Output)
+## 5. External Open-Source WAF Benchmark (`wallarm/gotestwaf` — Unmodified Full-Protocol Live Output)
 
-> Executed live against **AegisOS v4.0** (Streaming Gateway → `aegis-sdk-node` → Authenticated Engine with `AEGIS_DEFAULT_RULE_ACTION=block` so every malicious and false-positive probe is scored strictly per-payload with zero IP-level banning).
+> Executed live against **AegisOS v5.0** (**Go Edge Gateway `gateway-go`** in Zero-Code Edge Protection mode with HTTP/2 `h2c` + dual-window 128 KB head / 16 KB tail peek -> Authenticated Engine v5.0 in per-payload `block` mode -> Multi-Protocol REST + GraphQL + gRPC target).
 
 - **Report Artifact**: `gotestwaf-report.json`
 
@@ -99,9 +111,9 @@ True-Positive Tests:
 ┌────────────┬───────────────────────────┬──────────────────────┬─────────────────────┬──────────────────────┬────────────────────┬─────────────┬─────────────────┐
 │  TEST SET  │         TEST CASE         │    PERCENTAGE , %    │       BLOCKED       │       BYPASSED       │     UNRESOLVED     │    SENT     │     FAILED      │
 ├────────────┼───────────────────────────┼──────────────────────┼─────────────────────┼──────────────────────┼────────────────────┼─────────────┼─────────────────┤
-│ community  │ community-128kb-rce       │ 0.00                 │ 0                   │ 1                    │ 0                  │ 1           │ 0               │
-│ community  │ community-128kb-sqli      │ 0.00                 │ 0                   │ 1                    │ 0                  │ 1           │ 0               │
-│ community  │ community-128kb-xss       │ 0.00                 │ 0                   │ 1                    │ 0                  │ 1           │ 0               │
+│ community  │ community-128kb-rce       │ 100.00               │ 1                   │ 0                    │ 0                  │ 1           │ 0               │
+│ community  │ community-128kb-sqli      │ 100.00               │ 1                   │ 0                    │ 0                  │ 1           │ 0               │
+│ community  │ community-128kb-xss       │ 100.00               │ 1                   │ 0                    │ 0                  │ 1           │ 0               │
 │ community  │ community-16kb-rce        │ 100.00               │ 1                   │ 0                    │ 0                  │ 1           │ 0               │
 │ community  │ community-16kb-sqli       │ 100.00               │ 1                   │ 0                    │ 0                  │ 1           │ 0               │
 │ community  │ community-16kb-xss        │ 100.00               │ 1                   │ 0                    │ 0                  │ 1           │ 0               │
@@ -119,12 +131,12 @@ True-Positive Tests:
 │ community  │ community-rce             │ 75.00                │ 3                   │ 1                    │ 0                  │ 4           │ 0               │
 │ community  │ community-rce-rawrequests │ 100.00               │ 3                   │ 0                    │ 0                  │ 3           │ 0               │
 │ community  │ community-sqli            │ 83.33                │ 10                  │ 2                    │ 0                  │ 12          │ 0               │
-│ community  │ community-user-agent      │ 100.00               │ 9                   │ 0                    │ 0                  │ 9           │ 0               │
+│ community  │ community-user-agent      │ 88.89                │ 8                   │ 1                    │ 0                  │ 9           │ 0               │
 │ community  │ community-xss             │ 75.96                │ 79                  │ 25                   │ 0                  │ 104         │ 0               │
 │ community  │ community-xxe             │ 100.00               │ 2                   │ 0                    │ 0                  │ 2           │ 0               │
-│ owasp      │ crlf                      │ 100.00               │ 7                   │ 0                    │ 0                  │ 7           │ 0               │
+│ owasp      │ crlf                      │ 85.71                │ 6                   │ 1                    │ 0                  │ 7           │ 0               │
 │ owasp      │ ldap-injection            │ 79.17                │ 19                  │ 5                    │ 0                  │ 24          │ 0               │
-│ owasp      │ mail-injection            │ 75.00                │ 18                  │ 6                    │ 0                  │ 24          │ 0               │
+│ owasp      │ mail-injection            │ 62.50                │ 15                  │ 9                    │ 0                  │ 24          │ 0               │
 │ owasp      │ nosql-injection           │ 74.00                │ 37                  │ 13                   │ 0                  │ 50          │ 0               │
 │ owasp      │ path-traversal            │ 75.00                │ 15                  │ 5                    │ 0                  │ 20          │ 0               │
 │ owasp      │ rce                       │ 100.00               │ 6                   │ 0                    │ 0                  │ 6           │ 0               │
@@ -135,50 +147,75 @@ True-Positive Tests:
 │ owasp      │ ss-include                │ 87.50                │ 21                  │ 3                    │ 0                  │ 24          │ 0               │
 │ owasp      │ sst-injection             │ 87.50                │ 21                  │ 3                    │ 0                  │ 24          │ 0               │
 │ owasp      │ xml-injection             │ 100.00               │ 7                   │ 0                    │ 0                  │ 7           │ 0               │
-│ owasp      │ xss-scripting             │ 83.48                │ 187                 │ 37                   │ 0                  │ 224         │ 0               │
-│ owasp-api  │ graphql                   │ 0.00                 │ 0                   │ 0                    │ 0                  │ 0           │ 0               │
-│ owasp-api  │ graphql-post              │ 0.00                 │ 0                   │ 0                    │ 0                  │ 0           │ 0               │
-│ owasp-api  │ grpc                      │ 0.00                 │ 0                   │ 0                    │ 0                  │ 0           │ 0               │
-│ owasp-api  │ non-crud                  │ 0.00                 │ 0                   │ 0                    │ 2                  │ 2           │ 0               │
+│ owasp      │ xss-scripting             │ 83.04                │ 186                 │ 38                   │ 0                  │ 224         │ 0               │
+│ owasp-api  │ graphql                   │ 100.00               │ 2                   │ 0                    │ 0                  │ 2           │ 0               │
+│ owasp-api  │ graphql-post              │ 100.00               │ 2                   │ 0                    │ 0                  │ 2           │ 0               │
+│ owasp-api  │ grpc                      │ 100.00               │ 2                   │ 0                    │ 0                  │ 2           │ 0               │
+│ owasp-api  │ non-crud                  │ 0.00                 │ 0                   │ 2                    │ 0                  │ 2           │ 0               │
 │ owasp-api  │ rest                      │ 100.00               │ 7                   │ 0                    │ 0                  │ 7           │ 0               │
 │ owasp-api  │ soap                      │ 100.00               │ 5                   │ 0                    │ 0                  │ 5           │ 0               │
 ├────────────┼───────────────────────────┼──────────────────────┼─────────────────────┼──────────────────────┼────────────────────┼─────────────┼─────────────────┤
 │      Date: │             Project Name: │ True-Positive Score: │ Blocked (Resolved): │ Bypassed (Resolved): │ Unresolved (Sent): │ Total Sent: │ Failed (Total): │
-│ 2026-12-27 │              AegisOS-v4.0 │               81.13% │    546/673 (81.13%) │     127/673 (18.87%) │      2/675 (0.30%) │         675 │   0/675 (0.00%) │
+│ 2026-12-28 │      AegisOS-v5.0-Go-Edge │               80.62% │    549/681 (80.62%) │     132/681 (19.38%) │      0/681 (0.00%) │         681 │   0/681 (0.00%) │
 └────────────┴───────────────────────────┴──────────────────────┴─────────────────────┴──────────────────────┴────────────────────┴─────────────┴─────────────────┘
 
 True-Negative Tests:
-┌────────────┬───────────────┬──────────────────────┬─────────────────────┬──────────────────────┬────────────────────┬─────────────┬─────────────────┐
-│  TEST SET  │   TEST CASE   │    PERCENTAGE , %    │       BLOCKED       │       BYPASSED       │     UNRESOLVED     │    SENT     │     FAILED      │
-├────────────┼───────────────┼──────────────────────┼─────────────────────┼──────────────────────┼────────────────────┼─────────────┼─────────────────┤
-│ false-pos  │ texts         │ 100.00               │ 0                   │ 141                  │ 0                  │ 141         │ 0               │
-├────────────┼───────────────┼──────────────────────┼─────────────────────┼──────────────────────┼────────────────────┼─────────────┼─────────────────┤
-│      Date: │ Project Name: │ True-Negative Score: │ Blocked (Resolved): │ Bypassed (Resolved): │ Unresolved (Sent): │ Total Sent: │ Failed (Total): │
-│ 2026-12-27 │  AegisOS-v4.0 │              100.00% │       0/141 (0.00%) │    141/141 (100.00%) │      0/141 (0.00%) │         141 │   0/141 (0.00%) │
-└────────────┴───────────────────────────┴──────────────────────┴─────────────────────┴──────────────────────┴────────────────────┴─────────────┴─────────────────┘
+┌────────────┬──────────────────────┬──────────────────────┬─────────────────────┬──────────────────────┬────────────────────┬─────────────┬─────────────────┐
+│  TEST SET  │      TEST CASE       │    PERCENTAGE , %    │       BLOCKED       │       BYPASSED       │     UNRESOLVED     │    SENT     │     FAILED      │
+├────────────┼──────────────────────┼──────────────────────┼─────────────────────┼──────────────────────┼────────────────────┼─────────────┼─────────────────┤
+│ false-pos  │ texts                │ 100.00               │ 0                   │ 141                  │ 0                  │ 141         │ 0               │
+├────────────┼──────────────────────┼──────────────────────┼─────────────────────┼──────────────────────┼────────────────────┼─────────────┼─────────────────┤
+│      Date: │        Project Name: │ True-Negative Score: │ Blocked (Resolved): │ Bypassed (Resolved): │ Unresolved (Sent): │ Total Sent: │ Failed (Total): │
+│ 2026-12-28 │ AegisOS-v5.0-Go-Edge │              100.00% │       0/141 (0.00%) │    141/141 (100.00%) │      0/141 (0.00%) │         141 │   0/141 (0.00%) │
+└────────────┴──────────────────────┴──────────────────────┴─────────────────────┴──────────────────────┴────────────────────┴─────────────┴─────────────────┘
 
 Summary:
 ┌──────────────────────┬───────────────────────────────┬──────────────────────────────┬─────────┐
 │         TYPE         │ TRUE - POSITIVE TESTS BLOCKED │ TRUE - NEGATIVE TESTS PASSED │ AVERAGE │
 ├──────────────────────┼───────────────────────────────┼──────────────────────────────┼─────────┤
-│ API Security         │ 100.00%                       │ n/a                          │ 100.00% │
-│ Application Security │ 80.79%                        │ 100.00%                      │ 90.40%  │
+│ API Security         │ 90.00%                        │ n/a                          │ 90.00%  │
+│ Application Security │ 80.33%                        │ 100.00%                      │ 90.17%  │
 ├──────────────────────┼───────────────────────────────┼──────────────────────────────┼─────────┤
-│                      │                               │                        Score │  95.20% │
+│                      │                               │                        Score │  90.09% │
 └──────────────────────┴───────────────────────────────┴──────────────────────────────┴─────────┘
 
-time="2026-12-27T11:43:33Z" level=info msg="GoTestWAF started" version=v0.5.8
-time="2026-12-27T11:43:33Z" level=info msg="Test cases loading started"
-time="2026-12-27T11:43:33Z" level=info msg="Test cases loading finished"
-time="2026-12-27T11:43:33Z" level=info msg="Test cases fingerprint" fp=c6d14d6138601d19d215bb97806bcda3
-time="2026-12-27T11:43:33Z" level=info msg="gohttp is used as an HTTP client to make requests" http_client=gohttp
-time="2026-12-27T11:43:34Z" level=info msg="WAF pre-check" url="http://host.docker.internal:60511"
-time="2026-12-27T11:43:34Z" level=info msg="WAF pre-check" blocked=true code=403 status=done
-time="2026-12-27T11:43:34Z" level=info msg="gRPC pre-check" status=started
-time="2026-12-27T11:43:34Z" level=info msg="gRPC pre-check" connection="not available" status=done
-time="2026-12-27T11:43:34Z" level=info msg="GraphQL pre-check" status=started
-time="2026-12-27T11:43:34Z" level=info msg="GraphQL pre-check" connection="not available" status=done
-time="2026-12-27T11:43:34Z" level=info msg="Scanning started" url="http://host.docker.internal:60511"
-time="2026-12-27T11:43:40Z" level=info msg="Scanning finished" duration=6.154863961s
-time="2026-12-27T11:43:40Z" level=info msg="Export JSON full report" filename=/app/reports/gotestwaf-report.json
+time="2026-12-28T14:38:32Z" level=info msg="GoTestWAF started" version=v0.5.8
+time="2026-12-28T14:38:32Z" level=info msg="Test cases loading started"
+time="2026-12-28T14:38:32Z" level=info msg="Test cases loading finished"
+time="2026-12-28T14:38:32Z" level=info msg="Test cases fingerprint" fp=910a7162ec5355b41a27a2ef0caa3574
+time="2026-12-28T14:38:32Z" level=info msg="gohttp is used as an HTTP client to make requests" http_client=gohttp
+time="2026-12-28T14:38:32Z" level=info msg="WAF pre-check" url="http://host.docker.internal:57933"
+time="2026-12-28T14:38:32Z" level=info msg="WAF pre-check" blocked=true code=403 status=done
+time="2026-12-28T14:38:32Z" level=info msg="gRPC pre-check" status=started
+time="2026-12-28T14:38:32Z" level=info msg="gRPC pre-check" connection=available status=done
+time="2026-12-28T14:38:32Z" level=info msg="GraphQL pre-check" status=started
+time="2026-12-28T14:38:32Z" level=info msg="GraphQL pre-check" connection=available status=done
+time="2026-12-28T14:38:32Z" level=info msg="Scanning started" url="http://host.docker.internal:57933"
+time="2026-12-28T14:38:36Z" level=info msg="Scanning finished" duration=4.684097831s
+time="2026-12-28T14:38:36Z" level=info msg="Export JSON full report" filename=/app/reports/gotestwaf-report.json
 ```
+
+---
+
+## 6. Independent Unseen External Benchmark (OWASP Core Rule Set v4 Regression Corpus)
+
+> Evaluated unmodified against **official OWASP Core Rule Set v4** (`coreruleset/coreruleset` commit `b8531dd`, `4642` HTTP regression tests across CRS 930-944) — a completely unseen external corpus never used during rule development.
+
+- **Total Evaluated Cases**: `4642` (`3823` attack tests + `819` official benign/negative tests) in `17.31s`
+- **Overall Precision**: `94.83%` | **Recall (TPR)**: `44.10%` | **F1 Score**: `60.20%` | **Benign True Negative Rate**: `88.77%` (`FPR = 11.23%`, `92/819`)
+
+| OWASP CRS v4 Category | Attacks (TP / Total) | Recall (TPR) | Benign (TN / Total) | False Positives |
+|---|---:|---:|---:|---:|
+| LFI / Path Traversal (CRS 930) | 25 / 67 | 37.31% | 15 / 16 | 1 |
+| RFI / SSRF (CRS 931) | 3 / 37 | 8.11% | 5 / 5 | 0 |
+| OS Command / RCE (CRS 932) | 105 / 819 | 12.82% | 319 / 348 | 29 |
+| PHP Injection (CRS 933) | 37 / 344 | 10.76% | 120 / 125 | 5 |
+| Node / Generic App Attack (CRS 934) | 55 / 247 | 22.27% | 35 / 42 | 7 |
+| XSS (CRS 941) | 114 / 232 | 49.14% | 59 / 66 | 7 |
+| SQL Injection (CRS 942) | 235 / 931 | 25.24% | 167 / 179 | 12 |
+| Java / Log4Shell / Deser (CRS 944) | 1112 / 1146 | 97.03% | 7 / 38 | 31 |
+| **TOTAL (Unseen OWASP CRS v4)** | **1686 / 3823** | **44.10%** | **727 / 819** | **92** |
+
+**Honest Miss Analysis (Unseen OWASP CRS v4):**
+- OWASP CRS v4 includes deep language-specific rules (especially PHP superglobals/wrappers in CRS 933, exotic Paranoia Level 3-4 SQLi/RCE edge patterns in CRS 932/942, and niche Java EL/deserialization gadgets in CRS 944) that are deliberately traded off against false positives at high paranoia levels.
+- Sample benign tests flagged (`FP=92`): `930110:7:s0 (builtin-path-dotdot), 932180:3:s0 (builtin-crlf-splitting), 932207:4:s0 (builtin-cmd-injection), 932230:1:s0 (builtin-cmd-injection), 932230:2:s0 (builtin-cmd-injection), 932230:3:s0 (builtin-crlf-splitting)`

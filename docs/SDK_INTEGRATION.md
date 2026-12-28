@@ -1,13 +1,27 @@
-# AegisOS v4.0 Integration Guide (Zero-Code Edge Mode + Node, Python & Go SDKs)
+# AegisOS v5.0 Integration Guide (Go/Node Zero-Code Edge, Envoy `ext_authz`, Node, Python, Go & Java SDKs)
 
-Protect **any** web application or API in 60 seconds with **Zero-Code Edge Gateway Mode** (Java, Rust, PHP, Ruby, .NET, or legacy monoliths — zero code edits) or attach a thin native middleware SDK (**Node.js**, **Python ASGI/WSGI**, or **Go `net/http`**) in three lines of code.
+Protect **any** web application, REST API, GraphQL server, or gRPC microservice in 60 seconds using the **Go Edge Gateway (`gateway-go`)**, **Envoy `ext_authz`**, or a 3-line native SDK (**Node.js**, **Python ASGI/WSGI**, **Go `net/http`**, or **Java / Spring Boot 3**).
 
 ---
 
 ## 0. Zero-Code Edge Protection Mode (ANY Backend Language — Zero Code Changes)
 
-Enable `GATEWAY_INLINE_PROTECT=true` on the Multi-Service Streaming Gateway (`:8080`) to perform fast-path local OWASP/Base64 pre-filtering, anti-IP-spoofing, sliding-window rate limiting, safe HTTP caching (`Authorization`/`Cookie`/`Cache-Control`/`Vary`), 128 KB streaming body peek (multi-MB uploads intact), authenticated `/api/v1/inspect`, silent Shadow Honeypot proxying, WebSocket `/ws/sdk` rule hot-push, and async telemetry directly at the Gateway edge:
+### Option A — High-Performance Go Edge Gateway (`gateway-go` — HTTP/1.1, HTTP/2 `h2c`, TLS Hot-Reload, ACME, gRPC, GraphQL)
+```bash
+GATEWAY_INLINE_PROTECT=true \
+UPSTREAM_URL=http://your-backend:8000 \
+AEGIS_ENGINE_URL=http://engine:9000 \
+AEGIS_SDK_API_KEY="$AEGIS_SDK_API_KEY" \
+AEGIS_HONEYPOT_URL=http://honeypot:5000 \
+AEGIS_GATEWAY_CONTROL_TOKEN="$AEGIS_GATEWAY_CONTROL_TOKEN" \
+./aegis-gateway
+```
+Multi-service routing is configured via `AEGIS_ROUTES` (inline JSON/YAML or file path) or `POST :8081/upstreams`. Every protected route gets dual-window **`128 KB head + 16 KB tail`** O(1)-RAM streaming inspection, anti-IP-spoofing, sliding-window rate limiting, safe HTTP caching, WS `/ws/sdk` rule hot-push, silent Shadow Honeypot proxying, and `/metrics`.
 
+### Option B — Envoy `ext_authz` Integration (`deploy/envoy/`)
+Wire Envoy's `envoy.filters.http.ext_authz` HTTP filter to `http://engine:9000/api/v1/ext_authz` with `X-Aegis-SDK-Key` header. See [deploy/envoy/README.md](../deploy/envoy/README.md) and [deploy/envoy/envoy.yaml](../deploy/envoy/envoy.yaml) for the ready-to-run configuration.
+
+### Option C — Node.js Streaming Gateway (`gateway/server.js`)
 ```bash
 GATEWAY_INLINE_PROTECT=true \
 INITIAL_UPSTREAMS=http://your-backend:8000 \
@@ -18,75 +32,67 @@ AEGIS_GATEWAY_CONTROL_TOKEN="$AEGIS_GATEWAY_CONTROL_TOKEN" \
 node gateway/server.js
 ```
 
-You can also toggle `inline_protect: true` per service route via `POST :8081/upstreams`.
-
 ---
 
-## 1. Node.js / Express (`aegis-sdk-node` — CJS, ESM & TypeScript)
+## 1. Node.js / Express (`aegis-sdk-node` — CJS, ESM, TypeScript & Opt-In Code-Sink RASP)
 
 ### Minimal 3-Line Setup
-
 ```javascript
 const express = require('express');
 const { aegisAutopilot } = require('aegis-sdk-node');
 
 const app = express();
-app.use(
-  aegisAutopilot({
-    engineUrl: process.env.AEGIS_ENGINE_URL || 'http://engine:9000',
-    apiKey: process.env.AEGIS_SDK_API_KEY,
-    serviceName: 'billing-api',
-  })
-);
+app.use(aegisAutopilot({
+  engineUrl: process.env.AEGIS_ENGINE_URL || 'http://engine:9000',
+  apiKey: process.env.AEGIS_SDK_API_KEY,
+  serviceName: 'billing-api',
+}));
 ```
 
-### Production Configuration (Behind Reverse Proxy + Redis + DB Health Hooks)
-
+### Production Configuration + Code-Sink RASP (`sqlStructureGuard` & `guardProcessSpawn`)
 ```javascript
 import express from 'express';
 import { Pool } from 'pg';
-import { aegisAutopilot, instrumentDb } from 'aegis-sdk-node';
+import { aegisAutopilot, instrumentDb, guardProcessSpawn } from 'aegis-sdk-node';
 
 const app = express();
-
 const aegis = aegisAutopilot({
   engineUrl: process.env.AEGIS_ENGINE_URL,
   apiKey: process.env.AEGIS_SDK_API_KEY,
   serviceName: 'billing-api',
   mode: 'autonomous',
-  // Anti-IP-spoofing: ONLY trust X-Forwarded-For from your ingress / load balancer CIDRs
   trustProxy: true,
   trustedProxies: ['127.0.0.1/32', '10.0.0.0/8', '172.16.0.0/12'],
-  // Streaming bounded peek window (default 128 KB / 131072, configurable up to 256 KB / 262144):
-  // inspects padded attacks while streaming >1.5 MB uploads byte-for-byte intact
-  maxInspectBytes: 131072,
-  // Safe response cache memory bounds
-  maxCacheEntryBytes: 256 * 1024,
-  maxCacheMemoryBytes: 32 * 1024 * 1024,
-  // Optional Redis for consistent multi-replica rate limiting & shared traps
+  maxInspectBytes: 131072, // 128 KB head + 16 KB tail streaming peek
   redisUrl: process.env.REDIS_URL,
 });
-
 app.use(aegis);
 app.use(express.json({ limit: '10mb' }));
 
-// Optional Pillar 4 Database Health Instrumentation (supports pg, mysql2, better-sqlite3, node:sqlite)
+// Pillar 4 DB Health + Opt-In SQL Structure RASP Guard (zero FP on parameterized queries)
 const dbPool = instrumentDb(new Pool({ connectionString: process.env.DATABASE_URL }), {
   dbType: 'postgres',
   aegis: aegis.aegis,
+  rasp: { sqlStructureGuard: true, mode: 'block' }, // or 'monitor'
+});
+
+// Opt-In Process Execution Sink Guard
+guardProcessSpawn('convert', ['input.png', 'output.webp'], {
+  aegis: aegis.aegis,
+  mode: 'block',
+  allowedBinaries: ['convert', 'ffmpeg'],
 });
 ```
 
 ---
 
-## 2. Python — FastAPI / Starlette (Pure ASGI) & Flask / Django (WSGI)
+## 2. Python — FastAPI / Starlette (ASGI), Flask / Django (WSGI) & Opt-In Code-Sink RASP
 
-### FastAPI / Starlette (`AegisMiddleware` — Pure ASGI)
-
+### FastAPI / Starlette (Pure ASGI)
 ```python
 import os
 from fastapi import FastAPI
-from aegis_sdk import AegisMiddleware
+from aegis_sdk import AegisMiddleware, instrument_sqlalchemy, guard_subprocess
 
 app = FastAPI()
 app.add_middleware(
@@ -94,17 +100,25 @@ app.add_middleware(
     engine_url=os.getenv("AEGIS_ENGINE_URL", "http://engine:9000"),
     api_key=os.getenv("AEGIS_SDK_API_KEY", ""),
     service_name="orders-api",
+    max_inspect_bytes=131072,
 )
+
+# Opt-In DB Health + SQL Structure RASP Guard (SQLAlchemy & asyncpg)
+engine = instrument_sqlalchemy(
+    create_engine(os.environ["DATABASE_URL"]),
+    db_type="postgres",
+    rasp_sql_guard=True,
+    rasp_mode="block",
+)
+
+# Opt-In Subprocess Sink Guard
+guard_subprocess(["ffmpeg", "-i", "in.mp4", "out.mp4"], mode="block", allowed_binaries=["ffmpeg"])
 ```
 
-### Flask / Django (`AegisWSGIMiddleware` — PEP 3333 WSGI)
-
+### Flask / Django (PEP 3333 WSGI)
 ```python
-import os
-from flask import Flask
 from aegis_sdk import AegisWSGIMiddleware
 
-app = Flask(__name__)
 app.wsgi_app = AegisWSGIMiddleware(
     app.wsgi_app,
     engine_url=os.getenv("AEGIS_ENGINE_URL", "http://engine:9000"),
@@ -113,102 +127,40 @@ app.wsgi_app = AegisWSGIMiddleware(
 )
 ```
 
-For Django (`wsgi.py`):
-```python
-import os
-from django.core.wsgi import get_wsgi_application
-from aegis_sdk import AegisWSGIMiddleware
-
-application = AegisWSGIMiddleware(
-    get_wsgi_application(),
-    engine_url=os.getenv("AEGIS_ENGINE_URL", "http://engine:9000"),
-    api_key=os.getenv("AEGIS_SDK_API_KEY", ""),
-    service_name="django-core",
-)
-```
-
-### Production Python Configuration + SQLAlchemy / asyncpg DB Instrumentation
-
-```python
-import os
-from fastapi import FastAPI
-from sqlalchemy import create_engine
-from aegis_sdk import AegisMiddleware, instrument_sqlalchemy
-
-app = FastAPI()
-app.add_middleware(
-    AegisMiddleware,
-    engine_url=os.getenv("AEGIS_ENGINE_URL", "http://engine:9000"),
-    api_key=os.getenv("AEGIS_SDK_API_KEY", ""),
-    service_name="orders-api",
-    mode="autonomous",
-    trust_proxy=True,
-    trusted_proxies=["127.0.0.1/32", "10.0.0.0/8"],
-    max_inspect_bytes=131072,  # Configurable up to 128 KB (or set AEGIS_MAX_INSPECT_BYTES)
-    redis_url=os.getenv("REDIS_URL", ""),
-)
-
-engine = instrument_sqlalchemy(create_engine(os.environ["DATABASE_URL"]), db_type="postgres")
-```
-
 ---
 
 ## 3. Go Standard `net/http` (`sdk/go` — Zero External Dependencies)
 
-Works seamlessly with standard `http.ServeMux`, `chi`, `gorilla/mux`, and `gin`.
-
 ```go
-package main
-
-import (
-	"net/http"
-	"os"
-
-	aegis "github.com/ABHIJEET5413/AegisOS/sdk/go"
-)
-
-func main() {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/items", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
-	})
-
-	mw, err := aegis.New(aegis.Config{
-		EngineURL:       os.Getenv("AEGIS_ENGINE_URL"), // Supports http://, https:// (TLS wss:// control plane)
-		APIKey:          os.Getenv("AEGIS_SDK_API_KEY"),
-		ServiceName:     "payments-go",
-		TrustProxy:      true,
-		TrustedProxies:  []string{"127.0.0.1/32", "10.0.0.0/8"},
-		MaxInspectBytes: 131072, // Configurable up to 128 KB (Cloudflare parity)
-	})
-	if err != nil {
-		panic(err)
-	}
-	defer mw.Close()
-
-	// ResponseWriter preserves http.Flusher (SSE) and http.Hijacker (WebSocket upgrades)
-	_ = http.ListenAndServe(":8080", mw.Handler(mux))
+mw, err := aegis.New(aegis.Config{
+	EngineURL:       os.Getenv("AEGIS_ENGINE_URL"), // Supports http:// and https:// (wss:// TLS)
+	APIKey:          os.Getenv("AEGIS_SDK_API_KEY"),
+	ServiceName:     "payments-go",
+	MaxInspectBytes: 131072,
+})
+if err != nil {
+	panic(err)
 }
+defer mw.Close()
+http.ListenAndServe(":8080", mw.Handler(mux))
 ```
 
 ---
 
-## 4. Built-In SDK Endpoints
+## 4. Enterprise Java / Spring Boot 3 (`sdk/java` — Jakarta Servlet Filter + Auto-Configuration)
 
-Every SDK (Node, Python ASGI/WSGI, and Go) exposes:
-- `GET /_aegis/status` — Live SDK connectivity, active rules count, cache memory usage, and process telemetry.
-- `GET /_aegis/metrics` — Prometheus exposition format (`aegis_sdk_requests_total`, `aegis_sdk_cache_hits_total`, `aegis_sdk_cache_memory_bytes`, `aegis_sdk_rate_limited_total`, `aegis_sdk_rule_hits_total`, `aegis_sdk_memory_rss_bytes`).
+Add `io.aegisos:aegis-sdk-java:5.0.0` (`sdk/java/pom.xml`, Java 17+, zero heavy dependencies) and enable via Spring Boot `application.yml`:
 
----
-
-## 5. Registering Your Service's OpenAPI Spec for Active Deception
-
-Upload your OpenAPI 3.x specification so the Dynamic Shadow Honeypot synthesizes schema-valid, watermarked canary payloads matching your exact endpoints:
-
-```bash
-curl -X POST http://localhost:9000/api/v1/honeypot/specs/billing-api \
-  -H "X-Aegis-Admin-Key: $AEGIS_ADMIN_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d "{\"spec\": $(cat openapi.json)}"
+```yaml
+aegis:
+  enabled: true
+  engine-url: http://engine:9000
+  honeypot-url: http://honeypot:5000
+  api-key: ${AEGIS_SDK_API_KEY}
+  service-name: billing-java
+  mode: autonomous
+  max-inspect-bytes: 131072
+  tail-inspect-bytes: 16384
 ```
+
+Or register `AegisFilter` programmatically in any Jakarta Servlet container (Tomcat, Jetty, Undertow). See [sdk/java/README.md](../sdk/java/README.md) for full details.

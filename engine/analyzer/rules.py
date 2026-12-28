@@ -284,13 +284,49 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
         "source": "builtin",
         "status": "active",
     },
-    # --- LFI / Path Traversal / RFI (3 rules) ---
+    # --- LFI / Path Traversal / RFI (6 generalized rules, all <220 chars & ReDoS-safe) ---
     {
         "id": "builtin-path-traversal",
         "service_name": "*",
         "name": "Directory / Path Traversal (LFI)",
-        "pattern": r"(?:\.\./|\.\.\\){2,}|/etc/(?:passwd|shadow|hosts|group)|windows[/\\]win\.ini|/proc/self/(?:environ|cmdline)|ntuser\.dat\b",
+        "pattern": r"(?:\.\./|\.\.\\){2,}|(?:\.\.\.\.//|\.\.\.\.\\\\|\.\.\./\./|\.\.;/)|/proc/(?:self/(?:environ|cmdline|maps|status|fd/)|version|cpuinfo)\b",
         "literal_hint": "",
+        "rule_type": "path_traversal",
+        "action": "honeypot",
+        "severity": "high",
+        "source": "builtin",
+        "status": "active",
+    },
+    {
+        "id": "builtin-lfi-unix-files",
+        "service_name": "*",
+        "name": "Unix Sensitive System File Inclusion Probe",
+        "pattern": r"/etc/(?:passwd|shadow|hosts|group|issue|crontab|resolv\.conf|fstab|motd|shells|sudoers|os-release|hostname|ssh/sshd_config|nginx/|apache2/|my\.cnf)\b|/root/\.ssh/|/var/log/(?:auth\.log|syslog|nginx/|apache2/)",
+        "literal_hint": "/",
+        "rule_type": "path_traversal",
+        "action": "honeypot",
+        "severity": "high",
+        "source": "builtin",
+        "status": "active",
+    },
+    {
+        "id": "builtin-lfi-windows-webroot",
+        "service_name": "*",
+        "name": "Windows & Webroot Local File Inclusion Probe",
+        "pattern": r"windows[/\\](?:win\.ini|system\.ini|system32[/\\])|ntuser\.dat\b|boot\.ini\b|[a-z]:[/\\](?:windows|winnt|users|programdata|inetpub)[/\\]|web-inf[/\\]web\.xml|meta-inf[/\\]manifest\.mf",
+        "literal_hint": "",
+        "rule_type": "path_traversal",
+        "action": "honeypot",
+        "severity": "high",
+        "source": "builtin",
+        "status": "active",
+    },
+    {
+        "id": "builtin-lfi-single-hop",
+        "service_name": "*",
+        "name": "Single-Hop Sensitive Directory Traversal",
+        "pattern": r"(?:\.\./|\.\.\\)(?:etc|proc|var/log|var/www|root|windows|winnt|system32|web-inf|meta-inf|config|boot\.ini|win\.ini|\.env|\.git|\.ssh|wp-config|web\.config|\.htaccess|\.htpasswd)\b",
+        "literal_hint": "..",
         "rule_type": "path_traversal",
         "action": "honeypot",
         "severity": "high",
@@ -313,7 +349,7 @@ BUILTIN_RULES: List[Dict[str, Any]] = [
         "id": "builtin-rfi-stream-wrapper",
         "service_name": "*",
         "name": "RFI / Stream Wrapper Exploit",
-        "pattern": r"\b(?:php|expect|phar|zip)://(?:filter|input|fd|memory|temp)|file:///etc/(?:passwd|shadow|hosts)",
+        "pattern": r"\b(?:php|expect|phar|zip|glob|data)://(?:filter|input|fd|memory|temp|//)|file:///(?:etc|proc|var|windows|winnt|c:)/",
         "literal_hint": "://",
         "rule_type": "path_traversal",
         "action": "honeypot",
@@ -674,6 +710,37 @@ class HeuristicRuleEngine:
         hit = self._match_list(self._compiled_builtin, service_name, cands, low_cands)
         if hit is not None:
             return hit
+
+        # RFC 3986 path-level dot-dot traversal check: compliant HTTP clients normalize `..` out of URL paths,
+        # so literal `../` or `/..` in the request-target path after canonicalization is a direct traversal probe.
+        p_canon = canonicalize(prep.path).canonical.replace("\\", "/")
+        if "/../" in p_canon or p_canon.endswith("/..") or p_canon.startswith("../"):
+            return RuleMatch(
+                rule_id="builtin-path-dotdot",
+                rule_name="URL Request-Target Path Traversal",
+                attack_type="path_traversal",
+                action="honeypot",
+                severity="high",
+                score=0.94,
+                source="builtin",
+                status="active",
+                matched_text=p_canon[:120],
+            )
+
+        # Native GraphQL / gRPC protocol structural violations (depth, aliases, batch, malformed LPM frame)
+        if prep.protocol_result is not None and prep.protocol_result.finding is not None:
+            f = prep.protocol_result.finding
+            return RuleMatch(
+                rule_id=f.rule_id,
+                rule_name=f.rule_name,
+                attack_type=f.attack_type,
+                action=f.action,
+                severity=f.severity,
+                score=f.score,
+                source=f"protocol:{f.protocol}",
+                status="active",
+                matched_text=f.reason[:120],
+            )
 
         ua_l = (prep.user_agent or "").lower()
         if ua_l:

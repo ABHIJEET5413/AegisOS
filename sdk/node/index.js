@@ -9,13 +9,22 @@ const { TelemetryBatcher } = require('./src/telemetry');
 const { ProcessMetricsCollector } = require('./src/metrics');
 const { EngineWsClient } = require('./src/wsClient');
 const { resolveClientIp, ipMatchesCidrList } = require('./src/ipResolver');
-const { instrumentDb, fingerprintSql } = require('./src/dbHealth');
+const {
+  instrumentDb,
+  fingerprintSql,
+  analyzeSqlSink,
+  guardProcessSpawn,
+  AegisRaspError,
+} = require('./src/dbHealth');
 const { RedisStateAdapter } = require('./src/redisStore');
 
 module.exports = {
   aegisAutopilot,
   instrumentDb,
   fingerprintSql,
+  analyzeSqlSink,
+  guardProcessSpawn,
+  AegisRaspError,
   resolveClientIp,
   ipMatchesCidrList,
   RuleCache,

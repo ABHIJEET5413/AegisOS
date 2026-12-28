@@ -1,7 +1,7 @@
 {
   "name": "aegis-sdk-node",
-  "version": "4.0.0",
-  "description": "AegisOS v4.0 Production Middleware SDK for Node.js/Express — Autonomous WAF, Active OpenAPI Shadow Honeypot Deception, 128 KB Streaming Inspection, Safe HTTP Caching, Distributed Rate Limiting & DB Health Telemetry",
+  "version": "5.0.0",
+  "description": "AegisOS v5.0 Production Middleware SDK for Node.js/Express — Autonomous WAF, Stateful OpenAPI Shadow Honeypot Deception, Dual-Window 128 KB + 16 KB Streaming Inspection, Code-Sink RASP, Safe HTTP Caching & DB Health Telemetry",
   "homepage": "https://abhijeet5413.github.io/AegisOS/",
   "repository": {
     "type": "git",

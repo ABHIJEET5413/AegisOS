@@ -1,0 +1,15 @@
+environment: production
+services:
+  gotestwaf-target:
+    driver: passive
+    mode: autonomous
+    security:
+      default_action: block
+      ml_mode: learning
+      bola_enabled: false
+      graphql_block_introspection: true
+      graphql_max_depth: 6
+      graphql_max_aliases: 10
+      graphql_max_batch_size: 5
+    performance:
+      scraper_rps_threshold: 100000

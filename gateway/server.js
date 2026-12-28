@@ -425,6 +425,7 @@ function createGateway(options = {}) {
 
     let responseStarted = false;
     let bodyBytesSeen = 0;
+    let tailCheckPromise = null;
 
     const proxyReq = client.request(
       {
@@ -437,9 +438,25 @@ function createGateway(options = {}) {
         agent: isHttps ? httpsAgent : httpAgent,
         timeout: 30000,
       },
-      (proxyRes) => {
+      async (proxyRes) => {
         responseStarted = true;
         upstream.failures = 0;
+        if (tailCheckPromise) {
+          const tailVerdict = await tailCheckPromise;
+          if (tailVerdict && !res.headersSent) {
+            proxyRes.resume();
+            res.writeHead(403, { 'Content-Type': 'application/json', 'X-Aegis-Decision': 'BLOCKED', 'X-Aegis-Edge': 'protected' });
+            res.end(
+              JSON.stringify({
+                error: 'Forbidden',
+                message: 'Trailing payload blocked by AegisOS Dual-Window Inspection',
+                rule_id: tailVerdict.rule_id || null,
+              })
+            );
+            if (activeEdge && activeEdge.recordDone) activeEdge.recordDone(403);
+            return;
+          }
+        }
         const statusCode = proxyRes.statusCode || 200;
         const outHeaders = { ...proxyRes.headers };
         if (!outHeaders['x-aegis-replica']) outHeaders['x-aegis-replica'] = upstream.id;
@@ -529,6 +546,9 @@ function createGateway(options = {}) {
     } else {
       req.on('data', (chunk) => {
         bodyBytesSeen += chunk.length;
+        if (activeEdge && activeEdge.tailRing) {
+          activeEdge.tailRing.write(chunk);
+        }
         if (bodyBytesSeen > maxBodyBytes) {
           req.pause();
           proxyReq.destroy();
@@ -545,6 +565,9 @@ function createGateway(options = {}) {
       });
 
       req.on('end', () => {
+        if (activeEdge && activeEdge.tailRing && activeEdge.inspectStreamingTail) {
+          tailCheckPromise = activeEdge.inspectStreamingTail(activeEdge.tailRing.toBuffer(), bodyBytesSeen).catch(() => null);
+        }
         if (!proxyReq.destroyed) proxyReq.end();
       });
 

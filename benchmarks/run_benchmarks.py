@@ -289,6 +289,170 @@ uvicorn.run(app, host="127.0.0.1", port=int(os.environ["BENCH_PORT"]), log_level
     }
 
 
+async def benchmark_go_vs_node_gateway(engine_url: str, sdk_key: str) -> Dict[str, Any]:
+    """
+    Live head-to-head apples-to-apples throughput & latency comparison:
+    AegisOS Go Edge Gateway (gateway-go) vs Node.js Streaming Gateway (gateway/server.js),
+    both running in Zero-Code Edge Protection Mode (GATEWAY_INLINE_PROTECT=true) fronting
+    the exact same bare HTTP backend under 2,000 concurrent keep-alive requests (concurrency=32).
+    """
+    import platform
+    is_win = platform.system().lower().startswith("win")
+    gw_bin = ROOT / "benchmarks" / ".bin" / ("aegis-gateway.exe" if is_win else "aegis-gateway")
+    if not gw_bin.is_file():
+        from benchmarks.run_gotestwaf import ensure_go_binaries
+        gw_bin, _ = ensure_go_binaries()
+
+    upstream_script = r"""
+const http = require('node:http');
+http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end('{"status":"ok","items":[1,2,3]}');
+}).listen(Number(process.env.UP_PORT), '127.0.0.1');
+"""
+    load_script = r"""
+const http = require('node:http');
+const { URL } = require('node:url');
+const u = new URL(process.env.TARGET_URL);
+const total = Number(process.env.TOTAL_REQS || 2000);
+const conc = Number(process.env.CONCURRENCY || 32);
+const agent = new http.Agent({ keepAlive: true, maxSockets: conc });
+
+function one(i) {
+  return new Promise((resolve, reject) => {
+    const t0 = performance.now();
+    const req = http.request(
+      {
+        hostname: u.hostname,
+        port: Number(u.port),
+        path: `/api/v1/items?page=${(i % 10) + 1}`,
+        method: 'GET',
+        agent,
+      },
+      (res) => {
+        res.resume();
+        res.on('end', () => {
+          if (res.statusCode !== 200) reject(new Error('HTTP ' + res.statusCode));
+          else resolve(performance.now() - t0);
+        });
+      }
+    );
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+(async () => {
+  for (let i = 0; i < 100; i++) await one(i);
+  const times = [];
+  let next = 0;
+  const t0 = performance.now();
+  await Promise.all(Array.from({ length: conc }, async () => {
+    while (next < total) {
+      const idx = next++;
+      times.push(await one(idx));
+    }
+  }));
+  const wallSec = (performance.now() - t0) / 1000;
+  agent.destroy();
+  times.sort((a, b) => a - b);
+  const pct = (p) => times[Math.min(times.length - 1, Math.floor((p / 100) * (times.length - 1)))];
+  const mean = times.reduce((a, b) => a + b, 0) / times.length;
+  console.log(JSON.stringify({
+    total,
+    concurrency: conc,
+    rps: Number((total / Math.max(0.001, wallSec)).toFixed(1)),
+    mean_ms: Number(mean.toFixed(3)),
+    p50_ms: Number(pct(50).toFixed(3)),
+    p95_ms: Number(pct(95).toFixed(3)),
+    p99_ms: Number(pct(99).toFixed(3)),
+  }));
+})();
+"""
+    p_up = subprocess.Popen(
+        ["node", "-e", upstream_script],
+        env=_clean_env({"UP_PORT": "4820"}),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    p_node_gw = subprocess.Popen(
+        ["node", str(ROOT / "gateway" / "server.js")],
+        cwd=str(ROOT / "gateway"),
+        env=_clean_env(
+            {
+                "AEGIS_ENV": "production",
+                "GATEWAY_HOST": "127.0.0.1",
+                "GATEWAY_PORT": "4821",
+                "GATEWAY_CONTROL_HOST": "127.0.0.1",
+                "GATEWAY_CONTROL_PORT": "4822",
+                "AEGIS_GATEWAY_CONTROL_TOKEN": "bench-gw-node-tok",
+                "INITIAL_UPSTREAMS": "http://127.0.0.1:4820",
+                "GATEWAY_INLINE_PROTECT": "true",
+                "AEGIS_ENGINE_URL": engine_url,
+                "AEGIS_SDK_API_KEY": sdk_key,
+                "AEGIS_SERVICE_NAME": "bench-gw-node",
+                "GATEWAY_DEFAULT_RATE_LIMIT_RPM": "100000",
+            }
+        ),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    p_go_gw = subprocess.Popen(
+        [str(gw_bin)],
+        env=_clean_env(
+            {
+                "AEGIS_ENV": "production",
+                "GATEWAY_HOST": "127.0.0.1",
+                "GATEWAY_PORT": "4823",
+                "GATEWAY_CONTROL_HOST": "127.0.0.1",
+                "GATEWAY_CONTROL_PORT": "4824",
+                "AEGIS_GATEWAY_CONTROL_TOKEN": "bench-gw-go-tok",
+                "UPSTREAM_URL": "http://127.0.0.1:4820",
+                "GATEWAY_INLINE_PROTECT": "true",
+                "AEGIS_ENGINE_URL": engine_url,
+                "AEGIS_SDK_API_KEY": sdk_key,
+                "GATEWAY_DEFAULT_RATE_LIMIT_RPM": "100000",
+            }
+        ),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        _wait_http("http://127.0.0.1:4820/api/v1/items")
+        _wait_http("http://127.0.0.1:4822/health")
+        _wait_http("http://127.0.0.1:4824/health")
+
+        r_node = subprocess.run(
+            ["node", "-e", load_script],
+            env=_clean_env({"TARGET_URL": "http://127.0.0.1:4821", "TOTAL_REQS": "2000", "CONCURRENCY": "32"}),
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        node_gw = json.loads(r_node.stdout.strip().splitlines()[-1])
+
+        r_go = subprocess.run(
+            ["node", "-e", load_script],
+            env=_clean_env({"TARGET_URL": "http://127.0.0.1:4823", "TOTAL_REQS": "2000", "CONCURRENCY": "32"}),
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        go_gw = json.loads(r_go.stdout.strip().splitlines()[-1])
+    finally:
+        for p in (p_go_gw, p_node_gw, p_up):
+            p.terminate()
+            try:
+                p.wait(timeout=3)
+            except Exception:
+                p.kill()
+
+    speedup = round(go_gw["rps"] / max(1.0, node_gw["rps"]), 2)
+    return {"node_gateway": node_gw, "go_gateway": go_gw, "throughput_speedup_x": speedup}
+
+
 async def benchmark_engine_concurrency(engine_url: str, sdk_key: str) -> Dict[str, Any]:
     """
     Tests non-blocking event-loop performance under concurrent load using a high-speed
@@ -880,13 +1044,45 @@ def write_benchmarks_md(data: Dict[str, Any], out_path: Path) -> None:
     if gtw_md.is_file():
         gotestwaf_section = "\n---\n\n" + gtw_md.read_text(encoding="utf-8").strip() + "\n"
 
+    unseen_section = ""
+    unseen_md = ROOT / "benchmarks" / "unseen_scorecard.md"
+    if unseen_md.is_file():
+        unseen_section = "\n---\n\n" + unseen_md.read_text(encoding="utf-8").strip() + "\n"
+
+    gw_cmp = data.get("gateway_comparison") or {}
+    gw_section = ""
+    if gw_cmp:
+        ng = gw_cmp["node_gateway"]
+        gg = gw_cmp["go_gateway"]
+        gw_go_bench_note = ""
+        if go_bench_file.is_file():
+            try:
+                gb2 = json.loads(go_bench_file.read_text(encoding="utf-8")).get("gateway_go")
+                if gb2:
+                    gw_go_bench_note = f" (`go test -bench=.`: **{round(gb2['ns_per_op']/1_000_000.0, 3)} ms/op**, `{gb2['bytes_per_op']:,} B/op`)"
+            except Exception:
+                pass
+        gw_section = f"""
+---
+
+## 1b. Go Edge Gateway (`gateway-go`) vs Node.js Gateway (`gateway/`) — Live Zero-Code Edge Comparison
+
+Head-to-head apples-to-apples benchmark: **2,000 concurrent keep-alive requests** (`concurrency = 32`) in Zero-Code Edge Protection Mode (`GATEWAY_INLINE_PROTECT=true`, dual-window 128 KB head + 16 KB tail inspection) fronting the exact same bare HTTP backend:
+
+| Edge Gateway Implementation | Throughput (RPS) | Mean Latency | p50 Latency | p95 Latency | p99 Latency | Protocol Support |
+|---|---:|---:|---:|---:|---:|---|
+| **Go Edge Gateway (`gateway-go`)** | **{gg['rps']} req/s** | **{gg['mean_ms']} ms** | **{gg['p50_ms']} ms** | **{gg['p95_ms']} ms** | **{gg['p99_ms']} ms** | HTTP/1.1 · HTTP/2 `h2c` · TLS Hot-Reload · ACME · gRPC · WS{gw_go_bench_note} |
+| **Node.js Gateway (`gateway/`)** | {ng['rps']} req/s | {ng['mean_ms']} ms | {ng['p50_ms']} ms | {ng['p95_ms']} ms | {ng['p99_ms']} ms | HTTP/1.1 · WebSockets · SSE |
+| **Go vs Node Speedup** | **{gw_cmp['throughput_speedup_x']}x throughput** | — | — | — | — | — |
+"""
+
     num_feat = det["num_features"]
     zd_stats = det["per_category"].get("Attack: Zero-Day Behavioral Outliers", {})
     zd_ml_rec = round((zd_stats.get("ml_tp", 0) / max(1, zd_stats.get("total", 1))) * 100.0, 1)
 
-    md = f"""# AegisOS v4.0 — Empirical Performance & Scientifically Honest Security Benchmarks
+    md = f"""# AegisOS v5.0 — Empirical Performance & Scientifically Honest Security Benchmarks
 
-> All metrics below were measured live on this workstation against **AegisOS v4.0** (single-pass `PreparedRequest` canonicalization with overlong UTF-8, UTF-7, and safe Base64 token extraction, O(n) SQLi/XSS lexical tokenizer, 36 ReDoS-verified OWASP rules, **{num_feat}-feature 100% pure unsupervised `IsolationForest` with zero regex/tokenizer leakage**, compiled lock-free tree traversal, short-TTL burst verdict cache, open threat-intelligence CIDR feeds, Zero-Code Edge Gateway Mode, pooled PostgreSQL / SQLite WAL, Redis HA sync, and 128 KB Node.js / Python / Go SDKs).
+> All metrics below were measured live on this workstation against **AegisOS v5.0** (**Go Edge Gateway `gateway-go`** with HTTP/2 `h2c` & dual-window 128 KB head + 16 KB tail peek, Envoy `ext_authz`, Positive-Security OpenAPI 3.x validator, BOLA/IDOR behavioral guard, native GraphQL/gRPC/JSON-RPC parsers, Code-Sink RASP, Enterprise Java/Spring Boot SDK, Stateful Multi-Turn Shadow Honeypot, eBPF Falco/Tetragon bridge, **{num_feat}-feature 100% pure unsupervised `IsolationForest` with zero regex/tokenizer leakage**, compiled lock-free tree traversal, pooled PostgreSQL / SQLite WAL, and Redis HA sync).
 
 ---
 
@@ -898,7 +1094,7 @@ Measured across **{node['baseline']['n']} warm requests** per stack (bare framew
 |---|---:|---:|---:|---:|---:|---:|---|
 | **Node.js / Express (`aegis-sdk-node`)** | {node['baseline']['mean_ms']} ms | {node['with_sdk']['mean_ms']} ms | **+{node['overhead_mean_ms']} ms** | **+{node['overhead_p50_ms']} ms** | **+{node['overhead_p95_ms']} ms** | {'PASS' if node['streaming_1_5mb_sha256_match'] else 'FAIL'} ({node['streaming_1_5mb_ms']} ms) | {badge(node_ok)} |
 | **Python / FastAPI (`aegis-sdk-python`)** | {py['baseline']['mean_ms']} ms | {py['with_sdk']['mean_ms']} ms | **+{py['overhead_mean_ms']} ms** | **+{py['overhead_p50_ms']} ms** | **+{py['overhead_p95_ms']} ms** | {'PASS' if py['streaming_1_5mb_sha256_match'] else 'FAIL'} ({py['streaming_1_5mb_ms']} ms) | {badge(py_ok)} |{go_bench_row}
-
+{gw_section}
 ---
 
 ## 2. Non-Blocking Engine Concurrency & Compiled {num_feat}-Feature Pure ML Throughput
@@ -918,7 +1114,7 @@ Measured against a single authenticated Engine process (`uvicorn`) under concurr
 ## 3. Scientifically Honest 4-Layer Adversarial Evasion & Benign Edge-Case Matrix
 
 Evaluated on **{det['dataset_size']} held-out requests** (**450 unseen hard benign requests** across 9 categories + **340 adversarial evasion & zero-day payloads** across 11 categories). Each layer is measured strictly in isolation:
-- **Layer 1a (`OWASP Heuristic Rules Only`)**: Multi-pass canonicalizer + 36 ReDoS-verified OWASP rules (no tokenizer, no ML).
+- **Layer 1a (`OWASP Heuristic Rules Only`)**: Multi-pass canonicalizer + ReDoS-verified OWASP rules (no tokenizer, no ML).
 - **Layer 1b (`O(n) SQLi/XSS Lexical Tokenizer Only`)**: Multi-pass canonicalizer + deterministic lexical grammar parser (`tokenizer.py`).
 - **Layer 2 (`Pure Unsupervised IsolationForest ML Only`)**: **{num_feat} purely statistical, structural, encoding, and behavioral features — ZERO regexes, ZERO attack keywords, ZERO tokenizer scores.**
 - **Full Hybrid**: Layer 1a + Layer 1b + Layer 2 combined.
@@ -949,10 +1145,10 @@ Evaluated on **{det['dataset_size']} held-out requests** (**450 unseen hard beni
 ## 4. Enterprise Security, Zero-Code Edge & HA Verification Summary
 
 - **Zero Fail-Open Bottleneck**: Single-pass `PreparedRequest` + bit-exact compiled {num_feat}-feature `IsolationForest` tree walker keeps 200 concurrent distinct `/api/v1/inspect` calls at **{eng['inspect_p50_ms']} ms p50 / {eng['inspect_p95_ms']} ms p95** (strictly under the 200 ms SDK `inspectTimeoutMs`).
-- **Default 128 KB Deep Inspection & Multi-MB Streaming Parity (Gateway, Node, Python ASGI/WSGI, Go)**: Default `maxInspectBytes = 131072` (128 KB, Cloudflare parity) catches padded SQLi/XSS/RCE payloads while 1.5 MB benign JSON and binary multipart uploads pass SHA-256 byte-for-byte intact.
-- **Zero-Code Edge Protection Mode (`GATEWAY_INLINE_PROTECT=true`)**: Protects any backend language (Java, Rust, PHP, Ruby, .NET) directly at the Gateway edge with full rule hot-push, safe caching, rate limiting, 128 KB streaming peek, and silent Shadow Honeypot proxying.
-- **Open Threat-Intelligence Feeds**: Lock-free IPv4/IPv6 CIDR matching (`AEGIS_THREAT_FEEDS`), atomic background refresh, fail-open error isolation, and Prometheus `aegis_threat_feed_blocks_total` instrumentation.
-{gotestwaf_section}"""
+- **Dual-Window 128 KB Head + 16 KB Tail Streaming Inspection (Go Edge Gateway, Node Gateway, Node/Python/Go/Java SDKs)**: Closes trailing padded-body blind spots while streaming multi-MB JSON & binary multipart uploads SHA-256 byte-for-byte intact in O(1) RAM.
+- **Full API Protocol Coverage**: Positive-Security OpenAPI 3.x schema validation, BOLA/IDOR behavioral enumeration guard, linear-time GraphQL AST complexity/introspection/batching guard, gRPC / Protobuf wire-string inspection, JSON-RPC 2.0 inspection, and Envoy `ext_authz` integration.
+- **Defense in Depth**: Opt-in Code-Sink RASP (SQL structure guard + subprocess spawn guard), Stateful Multi-Turn Shadow Honeypot, eBPF runtime alert bridge (Falco + Cilium Tetragon), opt-in local/cloud LLM post-mortem advisor (`none` default), and opt-in HMAC-signed federated threat-intel sharing.
+{gotestwaf_section}{unseen_section}"""
     out_path.write_text(md, encoding="utf-8")
 
 
@@ -1022,7 +1218,15 @@ async def main() -> None:
             py_res = await benchmark_python_sdk("http://127.0.0.1:9195", sdk_key)
             print("   Python SDK overhead (mean):", py_res["overhead_mean_ms"], "ms | 1.5MB:", py_res["streaming_1_5mb_ms"], "ms")
 
-            print("[bench] 3/4 Measuring Non-Blocking Engine concurrent throughput...")
+            print("[bench] 2b/5 Comparing Go Edge Gateway (gateway-go) vs Node Gateway (gateway/)...")
+            gw_cmp = await benchmark_go_vs_node_gateway("http://127.0.0.1:9195", sdk_key)
+            print(
+                f"   Go Edge Gateway: {gw_cmp['go_gateway']['rps']} req/s (p50={gw_cmp['go_gateway']['p50_ms']}ms, p95={gw_cmp['go_gateway']['p95_ms']}ms) | "
+                f"Node Gateway: {gw_cmp['node_gateway']['rps']} req/s (p50={gw_cmp['node_gateway']['p50_ms']}ms, p95={gw_cmp['node_gateway']['p95_ms']}ms) | "
+                f"Speedup: {gw_cmp['throughput_speedup_x']}x"
+            )
+
+            print("[bench] 3/5 Measuring Non-Blocking Engine concurrent throughput...")
             eng_res = await benchmark_engine_concurrency("http://127.0.0.1:9195", sdk_key)
             print(
                 f"   Telemetry: {eng_res['telemetry_events_per_sec']} events/sec | "
@@ -1031,7 +1235,7 @@ async def main() -> None:
                 f"Health p95: {eng_res['concurrent_health_p95_ms']}ms"
             )
 
-            print("[bench] 4/4 Running Scientifically Honest 4-Layer Adversarial Evasion Matrix...")
+            print("[bench] 4/5 Running Scientifically Honest 4-Layer Adversarial Evasion Matrix...")
             det_res = benchmark_adversarial_evasion_matrix()
             print(
                 f"   Rules Only: {det_res['rules_only']['recall']}% recall (FPR {det_res['rules_only']['false_positive_rate']}%) | "
@@ -1042,6 +1246,7 @@ async def main() -> None:
 
             report = {
                 "sdk_latency": {"node_express": node_res, "python_fastapi": py_res},
+                "gateway_comparison": gw_cmp,
                 "engine_concurrency": eng_res,
                 "detection_accuracy": det_res,
             }

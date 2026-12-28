@@ -10,7 +10,7 @@ services:
     build:
       context: .
       dockerfile: engine/Dockerfile
-    image: ghcr.io/aegis-os/engine:2.0.0
+    image: ghcr.io/abhijeet5413/aegis-engine:5.0.0
     container_name: aegis-engine
     restart: unless-stopped
     ports:
@@ -25,7 +25,10 @@ services:
       - AEGIS_JWT_SECRET=${AEGIS_JWT_SECRET:-}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3001}
       - AEGIS_HONEYPOT_URL=http://honeypot:5000
-      - GATEWAY_CONTROL_URL=http://gateway:8081
+      - GATEWAY_CONTROL_URL=${GATEWAY_CONTROL_URL:-http://gateway:8081}
+      - AEGIS_LLM_PROVIDER=${AEGIS_LLM_PROVIDER:-none}
+      - AEGIS_FEDERATED_EXPORT_ENABLED=${AEGIS_FEDERATED_EXPORT_ENABLED:-false}
+      - AEGIS_READONLY_DEMO=${AEGIS_READONLY_DEMO:-false}
       - REDIS_URL=${REDIS_URL:-}
       - DATABASE_URL=${DATABASE_URL:-}
       - RETENTION_DAYS=${RETENTION_DAYS:-30}
@@ -52,7 +55,7 @@ services:
     build:
       context: .
       dockerfile: honeypot/Dockerfile
-    image: ghcr.io/aegis-os/honeypot:2.0.0
+    image: ghcr.io/abhijeet5413/aegis-honeypot:5.0.0
     container_name: aegis-honeypot
     restart: unless-stopped
     expose:
@@ -62,6 +65,7 @@ services:
       - HONEYPOT_PORT=5000
       - AEGIS_ENGINE_URL=http://engine:9000
       - AEGIS_HONEYPOT_API_KEY=${AEGIS_HONEYPOT_API_KEY:?AEGIS_HONEYPOT_API_KEY must be set}
+      - REDIS_URL=${REDIS_URL:-}
     volumes:
       - honeypot-data:/app/data
     networks:
@@ -75,11 +79,12 @@ services:
       timeout: 3s
       retries: 10
 
+  # Default high-performance Go Edge Gateway (HTTP/2 h2c + TLS + dual-window 128 KB + 16 KB peek)
   gateway:
     build:
       context: .
-      dockerfile: gateway/Dockerfile
-    image: ghcr.io/aegis-os/gateway:2.0.0
+      dockerfile: ${AEGIS_GATEWAY_DOCKERFILE:-gateway-go/Dockerfile}
+    image: ghcr.io/abhijeet5413/aegis-gateway-go:5.0.0
     container_name: aegis-gateway
     restart: unless-stopped
     ports:
@@ -93,8 +98,29 @@ services:
       - GATEWAY_CONTROL_HOST=0.0.0.0
       - AEGIS_GATEWAY_CONTROL_TOKEN=${AEGIS_GATEWAY_CONTROL_TOKEN:?AEGIS_GATEWAY_CONTROL_TOKEN must be set}
       - INITIAL_UPSTREAMS=${INITIAL_UPSTREAMS:-}
+      - UPSTREAM_URL=${UPSTREAM_URL:-}
+      - GATEWAY_INLINE_PROTECT=${GATEWAY_INLINE_PROTECT:-false}
+      - AEGIS_ENGINE_URL=http://engine:9000
+      - AEGIS_HONEYPOT_URL=http://honeypot:5000
+      - AEGIS_SDK_API_KEY=${AEGIS_SDK_API_KEY:-}
       - TRUSTED_PROXIES=${TRUSTED_PROXIES:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
       - MAX_BODY_BYTES=${MAX_BODY_BYTES:-10485760}
+    networks:
+      - aegis-net
+    depends_on:
+      engine:
+        condition: service_healthy
+
+  # Optional Envoy ext_authz Edge Proxy Profile: `docker compose --profile envoy up -d`
+  envoy:
+    image: envoyproxy/envoy:v1.31-latest
+    container_name: aegis-envoy
+    profiles: ["envoy"]
+    restart: unless-stopped
+    ports:
+      - "8443:8080"
+    volumes:
+      - ./deploy/envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
     networks:
       - aegis-net
     depends_on:
@@ -105,7 +131,7 @@ services:
     build:
       context: .
       dockerfile: dashboard/Dockerfile
-    image: ghcr.io/aegis-os/dashboard:2.0.0
+    image: ghcr.io/abhijeet5413/aegis-dashboard:5.0.0
     container_name: aegis-dashboard
     restart: unless-stopped
     ports:

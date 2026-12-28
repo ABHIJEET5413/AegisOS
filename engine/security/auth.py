@@ -104,6 +104,27 @@ class AuthManager:
         if not self.verify_admin_credential(api_key=api_key, bearer_token=bearer):
             raise HTTPException(status_code=401, detail="Invalid or missing Admin credential")
 
+    def require_writable_admin(self, request: Request) -> None:
+        self.require_admin(request)
+        if getattr(self.config, "readonly_demo", False):
+            raise HTTPException(
+                status_code=403,
+                detail="Control plane is running in read-only sandbox mode (AEGIS_READONLY_DEMO=true)",
+            )
+
+    def require_sdk_or_admin(self, request: Request) -> None:
+        sdk_key = request.headers.get("x-aegis-sdk-key", "")
+        admin_key = request.headers.get("x-aegis-admin-key", "")
+        bearer = ""
+        auth = request.headers.get("authorization", "")
+        if auth.lower().startswith("bearer "):
+            bearer = auth[7:].strip()
+        if self.verify_sdk_key(sdk_key) or self.verify_sdk_key(bearer):
+            return
+        if self.verify_admin_credential(api_key=admin_key, bearer_token=bearer):
+            return
+        raise HTTPException(status_code=401, detail="Invalid or missing SDK or Admin credential")
+
     # ---- WebSocket Authenticators ----
     def authenticate_ws_sdk(self, ws: WebSocket) -> bool:
         key = ws.headers.get("x-aegis-sdk-key", "") or ws.query_params.get("api_key", "")

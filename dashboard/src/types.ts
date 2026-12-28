@@ -39,8 +39,8 @@ export interface SecurityRule {
   rule_type: string;
   action: string;
   severity: string;
-  source: 'builtin' | 'adaptive_immunity' | 'manual' | string;
-  status: 'active' | 'shadow' | 'pending_approval' | 'rejected' | string;
+  source: 'builtin' | 'adaptive_immunity' | 'llm_advisor' | 'manual' | string;
+  status: 'active' | 'shadow' | 'pending_approval' | 'pending_review' | 'rejected' | string;
   hit_count: number;
   shadow_hits: number;
   shadow_until?: number;
@@ -74,6 +74,73 @@ export interface HoneypotLog {
   canary_token_issued?: string;
   canary_exfiltration_detected?: boolean;
   extracted_rule_id: string;
+  timestamp: number;
+}
+
+export interface SchemaViolation {
+  id: number;
+  service_name: string;
+  client_ip: string;
+  method: string;
+  path: string;
+  violation_type: string;
+  field: string;
+  detail: string;
+  mode: string;
+  blocked: boolean;
+  timestamp: number;
+}
+
+export interface BolaAlert {
+  id: number;
+  service_name: string;
+  actor_hash: string;
+  client_ip: string;
+  route_template: string;
+  distinct_ids: number;
+  sequential_steps: number;
+  auth_error_ratio: number;
+  risk_score: number;
+  action_taken: string;
+  reason: string;
+  timestamp: number;
+}
+
+export interface RuntimeAlert {
+  id: number;
+  source: string;
+  service_name: string;
+  pod_or_container: string;
+  rule_name: string;
+  severity: string;
+  summary: string;
+  remediation_action: string;
+  details?: Record<string, unknown>;
+  timestamp: number;
+}
+
+export interface RaspEvent {
+  id: number;
+  service_name: string;
+  sink_type: string;
+  anomaly_type: string;
+  mode: string;
+  blocked: boolean;
+  snippet: string;
+  reason: string;
+  timestamp: number;
+}
+
+export interface IncidentPostmortem {
+  id: number;
+  incident_id: number;
+  service_name: string;
+  provider: string;
+  model: string;
+  summary: string;
+  root_cause: string;
+  remediation_steps: string[];
+  suggested_rule_id: string;
   timestamp: number;
 }
 
@@ -178,6 +245,8 @@ export interface ServicePolicy {
     brute_force_max_failures: number;
     rule_governance: string;
     shadow_rule_duration_sec: number;
+    schema_mode?: string;
+    runtime_remediation_mode?: string;
   };
   performance: {
     slow_endpoint_p95_ms: number;
@@ -228,6 +297,18 @@ export interface DbHealthSummary {
   }>;
 }
 
+export interface LlmAdvisorStatus {
+  provider: string;
+  enabled: boolean;
+  model: string;
+}
+
+export interface RegisteredSchemaSummary {
+  service_name: string;
+  mode: string;
+  route_count: number;
+}
+
 export interface FullEngineState {
   engine: {
     status: string;
@@ -240,6 +321,10 @@ export interface FullEngineState {
     emergency_cache_enabled: boolean;
     cached_routes: Record<string, number>;
     honeypot_url: string;
+    readonly_demo?: boolean;
+    federated_export_enabled?: boolean;
+    llm_advisor?: LlmAdvisorStatus;
+    schemas?: Record<string, { mode: string; route_count: number }>;
   };
   services: Record<string, ServicePolicy>;
   gauges: {
@@ -253,6 +338,10 @@ export interface FullEngineState {
     active_rules: number;
     pending_rules: number;
     trapped_attackers: number;
+    schema_violations_count?: number;
+    bola_alerts_count?: number;
+    runtime_alerts_count?: number;
+    rasp_events_count?: number;
     decision_counts: Record<string, number>;
   };
   timeseries: TelemetryTick[];
@@ -263,6 +352,11 @@ export interface FullEngineState {
   trapped_clients: TrappedClient[];
   honeypot_logs: HoneypotLog[];
   honeypot_specs: string[];
+  schema_violations?: SchemaViolation[];
+  bola_alerts?: BolaAlert[];
+  runtime_alerts?: RuntimeAlert[];
+  rasp_events?: RaspEvent[];
+  postmortems?: IncidentPostmortem[];
   incidents: MttrIncident[];
   scaling_events: ScalingEvent[];
   endpoints: EndpointMetric[];

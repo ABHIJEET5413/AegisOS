@@ -4,16 +4,56 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aegis-sdk-python"
-version = "3.1.0"
-description = "AegisOS Production ASGI & WSGI Middleware SDK for FastAPI/Starlette/Flask/Django — Autonomous WAF, Active Shadow Honeypot Deception, Safe HTTP Caching, Distributed Rate Limiting, and DB Health Telemetry"
+version = "4.0.0"
+description = "AegisOS v4.0 Production ASGI & WSGI Middleware SDK for FastAPI, Starlette, Flask & Django — Autonomous WAF, OpenAPI Shadow Honeypot Deception, 128 KB Streaming Inspection, Safe HTTP Caching & DB Health Telemetry"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
+keywords = [
+    "waf",
+    "web-application-firewall",
+    "fastapi",
+    "flask",
+    "django",
+    "asgi",
+    "wsgi",
+    "api-security",
+    "owasp",
+    "honeypot",
+    "rate-limiter",
+    "self-healing",
+    "rasp",
+    "devsecops",
+    "aegis-os",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "Topic :: Security",
+    "Topic :: Internet :: WWW/HTTP :: WSGI :: Middleware",
+    "Framework :: FastAPI",
+    "Framework :: Flask",
+    "Framework :: Django",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Typing :: Typed",
+]
 dependencies = [
     "httpx>=0.27.0",
     "websockets>=12.0",
     "psutil>=5.9.0",
 ]
+
+[project.urls]
+Homepage = "https://abhijeet5413.github.io/AegisOS/"
+Documentation = "https://abhijeet5413.github.io/AegisOS/"
+Repository = "https://github.com/ABHIJEET5413/AegisOS"
+Issues = "https://github.com/ABHIJEET5413/AegisOS/issues"
+Changelog = "https://github.com/ABHIJEET5413/AegisOS/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 redis = ["redis>=5.0.8"]

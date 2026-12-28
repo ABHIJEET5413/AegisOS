@@ -19,7 +19,7 @@ from .ip_resolver import compile_trusted_proxies, resolve_client_ip
 from .rate_limiter import RateLimiter
 from .redis_store import RedisStateAdapter
 from .response_cache import ResponseCache
-from .rule_cache import RuleCache
+from .rule_cache import RuleCache, extract_inspectable_headers
 
 BYPASS_PREFIXES = ("/health", "/healthz", "/readyz", "/metrics")
 
@@ -62,7 +62,7 @@ class AegisMiddleware:
         inspect_timeout_sec: float = 0.2,
         trust_proxy: bool = False,
         trusted_proxies: Optional[List[str]] = None,
-        max_inspect_bytes: int = 65536,
+        max_inspect_bytes: int = 131072,
         max_cache_entry_bytes: int = 256 * 1024,
         max_cache_memory_bytes: int = 32 * 1024 * 1024,
         public_cache_routes: Optional[List[str]] = None,
@@ -84,8 +84,8 @@ class AegisMiddleware:
         self.inspect_timeout_sec = inspect_timeout_sec
         self.trust_proxy = bool(trust_proxy)
         self.trusted_networks = compile_trusted_proxies(trusted_proxies or [])
-        raw_inspect = max_inspect_bytes if max_inspect_bytes != 65536 else int(os.getenv("AEGIS_MAX_INSPECT_BYTES", "65536"))
-        self.max_inspect_bytes = min(131072, max(1024, int(raw_inspect)))
+        raw_inspect = max_inspect_bytes if max_inspect_bytes != 131072 else int(os.getenv("AEGIS_MAX_INSPECT_BYTES", "131072"))
+        self.max_inspect_bytes = min(262144, max(1024, int(raw_inspect)))
         self.bg_enabled = not disable_background_sync
 
         self.rule_cache = RuleCache(honeypot_url=self.honeypot_fallback)
@@ -111,6 +111,7 @@ class AegisMiddleware:
         self._active_requests = 0
         self._total_requests = 0
         self._error_requests = 0
+        self._req_id_prefix = uuid.uuid4().hex[:10]
 
     def record_db_query(self, event: Dict[str, Any]) -> None:
         if self.bg_enabled:
@@ -467,7 +468,7 @@ class AegisMiddleware:
                 200,
                 {
                     "sdk": "aegis-sdk-python",
-                    "version": "3.0.0",
+                    "version": "4.0.0",
                     "mode": self.mode,
                     "service_name": self.service_name,
                     "replica_id": self.replica_id,
@@ -488,61 +489,65 @@ class AegisMiddleware:
         self._active_requests += 1
         self._total_requests += 1
         headers = self._extract_headers(scope)
-        req_id = headers.get("x-request-id") or uuid.uuid4().hex[:16]
+        req_id = headers.get("x-request-id") or f"{self._req_id_prefix}-{self._total_requests:x}"
         peer_ip = str(scope["client"][0]) if scope.get("client") else "127.0.0.1"
         client_ip = resolve_client_ip(
             peer_ip, headers, trust_proxy=self.trust_proxy, trusted_networks=self.trusted_networks
         )
         session_id = self._extract_session_id(headers)
         user_agent = headers.get("user-agent", "")
+        headers_preview = extract_inspectable_headers(headers)
         header_count = len(headers)
-        declared_content_len = int(headers.get("content-length") or 0) if (headers.get("content-length") or "").isdigit() else 0
 
         # STREAMING-SAFE BODY INSPECTION (>64 KB & multi-MB uploads pass 100% unmodified!)
-        # Reads ONLY up to peek_limit into prefetched_messages, then replay_receive()
-        # yields prefetched_messages in order and delegates remaining chunks straight to `receive()`.
+        # Fast-path bypasses body stream/content-type work completely on GET/HEAD/OPTIONS requests.
         prefetched_messages: List[Dict[str, Any]] = []
-        inspect_chunks: List[bytes] = []
-        inspected_bytes = 0
         body_fully_buffered = True
-        content_type = headers.get("content-type", "").lower()
-        base_ct = content_type.split(";")[0].strip()
-        is_binary = any(
-            base_ct.startswith(p)
-            for p in (
-                "image/",
-                "video/",
-                "audio/",
-                "font/",
-                "application/octet-stream",
-                "application/pdf",
-                "application/zip",
-                "application/gzip",
+        inspect_bytes = b""
+        body_text = ""
+        eff_content_len = 0
+
+        if method in ("POST", "PUT", "PATCH", "DELETE"):
+            cl_hdr = headers.get("content-length") or ""
+            declared_content_len = int(cl_hdr) if cl_hdr.isdigit() else 0
+            content_type = headers.get("content-type", "").lower()
+            base_ct = content_type.split(";")[0].strip()
+            is_binary = base_ct.startswith(
+                (
+                    "image/",
+                    "video/",
+                    "audio/",
+                    "font/",
+                    "application/octet-stream",
+                    "application/pdf",
+                    "application/zip",
+                    "application/gzip",
+                )
             )
-        )
-        is_multipart = "multipart/form-data" in content_type
-        peek_limit = min(self.max_inspect_bytes, 16384) if is_multipart else self.max_inspect_bytes
-
-        if method in ("POST", "PUT", "PATCH", "DELETE") and not is_binary:
-            while inspected_bytes < peek_limit:
-                msg = await receive()
-                prefetched_messages.append(msg)
-                if msg.get("type") != "http.request":
-                    break
-                part = msg.get("body", b"")
-                if part:
-                    take = min(len(part), peek_limit - inspected_bytes)
-                    inspect_chunks.append(part[:take])
-                    inspected_bytes += len(part)
-                if not msg.get("more_body", False):
-                    break
-                if inspected_bytes >= peek_limit:
-                    body_fully_buffered = False
-                    break
-
-        inspect_bytes = b"".join(inspect_chunks)
-        body_text = inspect_bytes.decode("utf-8", errors="ignore")
-        eff_content_len = max(declared_content_len, inspected_bytes)
+            is_multipart = "multipart/form-data" in content_type
+            peek_limit = min(self.max_inspect_bytes, 32768) if is_multipart else self.max_inspect_bytes
+            inspect_chunks: List[bytes] = []
+            inspected_bytes = 0
+            if not is_binary:
+                while inspected_bytes < peek_limit:
+                    msg = await receive()
+                    prefetched_messages.append(msg)
+                    if msg.get("type") != "http.request":
+                        break
+                    part = msg.get("body", b"")
+                    if part:
+                        take = min(len(part), peek_limit - inspected_bytes)
+                        inspect_chunks.append(part[:take])
+                        inspected_bytes += len(part)
+                    if not msg.get("more_body", False):
+                        break
+                    if inspected_bytes >= peek_limit:
+                        body_fully_buffered = False
+                        break
+            if inspect_chunks:
+                inspect_bytes = b"".join(inspect_chunks)
+                body_text = inspect_bytes.decode("utf-8", errors="ignore")
+            eff_content_len = max(declared_content_len, inspected_bytes)
 
         def record_event(
             status_code: int,
@@ -608,7 +613,7 @@ class AegisMiddleware:
             return
 
         # 3. Hot-pushed active adaptive rules (multi-pass canonicalized inside match_rules)
-        matched = self.rule_cache.match_rules(f"{path}?{query_string} {body_text}")
+        matched = self.rule_cache.match_rules(f"{path}?{query_string} {body_text}") if self.rule_cache.rules else None
         if matched and is_autonomous:
             if matched.action == "block":
                 await self._send_json(
@@ -658,16 +663,19 @@ class AegisMiddleware:
                 return
 
         # 5. Deep inspect with Engine ONLY for suspicious payloads / auth endpoints
-        if self.rule_cache.needs_deep_inspect(path, query_string, body_text, client_ip):
+        if self.rule_cache.needs_deep_inspect(
+            path, query_string, body_text, client_ip, user_agent=user_agent, headers_preview=headers_preview
+        ):
             verdict = await self._inspect_with_engine(
                 {
                     "client_ip": client_ip,
                     "session_id": session_id,
                     "method": method,
                     "path": path,
-                    "query_string": query_string[:4096],
+                    "query_string": query_string[: self.max_inspect_bytes],
                     "body_preview": body_text[: self.max_inspect_bytes],
-                    "user_agent": user_agent[:256],
+                    "user_agent": user_agent[:512],
+                    "headers_preview": headers_preview,
                     "header_count": header_count,
                     "content_length": eff_content_len,
                     "replica_id": self.replica_id,

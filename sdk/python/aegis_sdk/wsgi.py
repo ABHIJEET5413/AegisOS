@@ -17,7 +17,7 @@ import psutil
 from .ip_resolver import compile_trusted_proxies, resolve_client_ip
 from .rate_limiter import RateLimiter
 from .response_cache import ResponseCache
-from .rule_cache import RuleCache
+from .rule_cache import RuleCache, extract_inspectable_headers
 
 BYPASS_PREFIXES = ("/health", "/healthz", "/readyz", "/metrics")
 BINARY_PREFIXES = (
@@ -125,7 +125,7 @@ class AegisWSGIMiddleware:
         inspect_timeout_sec: float = 0.25,
         trust_proxy: bool = False,
         trusted_proxies: Optional[List[str]] = None,
-        max_inspect_bytes: int = 65536,
+        max_inspect_bytes: int = 131072,
         default_rate_limit_rpm: int = 600,
         max_cache_entries: int = 1000,
         max_cache_entry_bytes: int = 256 * 1024,
@@ -143,8 +143,8 @@ class AegisWSGIMiddleware:
         self.inspect_timeout_sec = inspect_timeout_sec
         self.trust_proxy = bool(trust_proxy)
         self.trusted_networks = compile_trusted_proxies(trusted_proxies or [])
-        raw_inspect = max_inspect_bytes if max_inspect_bytes != 65536 else int(os.getenv("AEGIS_MAX_INSPECT_BYTES", "65536"))
-        self.max_inspect_bytes = min(131072, max(1024, int(raw_inspect)))
+        raw_inspect = max_inspect_bytes if max_inspect_bytes != 131072 else int(os.getenv("AEGIS_MAX_INSPECT_BYTES", "131072"))
+        self.max_inspect_bytes = min(262144, max(1024, int(raw_inspect)))
         self.bg_enabled = not disable_background_sync
 
         self.rule_cache = RuleCache(honeypot_url=self.honeypot_url)
@@ -372,7 +372,7 @@ class AegisWSGIMiddleware:
                 "200 OK",
                 {
                     "sdk": "aegis-sdk-python-wsgi",
-                    "version": "3.0.0",
+                    "version": "4.0.0",
                     "mode": self.mode,
                     "service_name": self.service_name,
                     "replica_id": self.replica_id,
@@ -397,6 +397,7 @@ class AegisWSGIMiddleware:
         )
         session_id = self._extract_session_id(headers)
         user_agent = headers.get("user-agent", "")
+        headers_preview = extract_inspectable_headers(headers)
         header_count = len(headers)
         cl_raw = headers.get("content-length", "")
         declared_len = int(cl_raw) if cl_raw.isdigit() else 0
@@ -406,7 +407,7 @@ class AegisWSGIMiddleware:
         base_ct = content_type.split(";")[0].strip()
         is_binary = any(base_ct.startswith(p) for p in BINARY_PREFIXES)
         is_multipart = "multipart/form-data" in content_type
-        peek_limit = min(self.max_inspect_bytes, 16384) if is_multipart else self.max_inspect_bytes
+        peek_limit = min(self.max_inspect_bytes, 32768) if is_multipart else self.max_inspect_bytes
 
         peeked_bytes = b""
         if method in ("POST", "PUT", "PATCH", "DELETE") and not is_binary and "wsgi.input" in environ:
@@ -520,16 +521,19 @@ class AegisWSGIMiddleware:
                 )
 
         # 5. Deep inspect with Engine ONLY for suspicious payloads / sensitive paths
-        if self.rule_cache.needs_deep_inspect(path, query_string, body_text, client_ip):
+        if self.rule_cache.needs_deep_inspect(
+            path, query_string, body_text, client_ip, user_agent=user_agent, headers_preview=headers_preview
+        ):
             verdict = self._inspect_with_engine(
                 {
                     "client_ip": client_ip,
                     "session_id": session_id,
                     "method": method,
                     "path": path,
-                    "query_string": query_string[:4096],
+                    "query_string": query_string[: self.max_inspect_bytes],
                     "body_preview": body_text[: self.max_inspect_bytes],
-                    "user_agent": user_agent[:256],
+                    "user_agent": user_agent[:512],
+                    "headers_preview": headers_preview,
                     "header_count": header_count,
                     "content_length": eff_content_len,
                     "replica_id": self.replica_id,

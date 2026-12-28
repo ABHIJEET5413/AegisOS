@@ -1,6 +1,24 @@
-# AegisOS v3.1 SDK Integration Guide
+# AegisOS v4.0 Integration Guide (Zero-Code Edge Mode + Node, Python & Go SDKs)
 
-Attach AegisOS autonomous defense, anti-evasion canonicalization, silent Shadow Honeypot deception, safe HTTP caching, distributed rate limiting, and database health telemetry to any **Node.js**, **Python (FastAPI/Starlette/Flask/Django)**, or **Go (`net/http`)** backend in three lines of code.
+Protect **any** web application or API in 60 seconds with **Zero-Code Edge Gateway Mode** (Java, Rust, PHP, Ruby, .NET, or legacy monoliths — zero code edits) or attach a thin native middleware SDK (**Node.js**, **Python ASGI/WSGI**, or **Go `net/http`**) in three lines of code.
+
+---
+
+## 0. Zero-Code Edge Protection Mode (ANY Backend Language — Zero Code Changes)
+
+Enable `GATEWAY_INLINE_PROTECT=true` on the Multi-Service Streaming Gateway (`:8080`) to perform fast-path local OWASP/Base64 pre-filtering, anti-IP-spoofing, sliding-window rate limiting, safe HTTP caching (`Authorization`/`Cookie`/`Cache-Control`/`Vary`), 128 KB streaming body peek (multi-MB uploads intact), authenticated `/api/v1/inspect`, silent Shadow Honeypot proxying, WebSocket `/ws/sdk` rule hot-push, and async telemetry directly at the Gateway edge:
+
+```bash
+GATEWAY_INLINE_PROTECT=true \
+INITIAL_UPSTREAMS=http://your-backend:8000 \
+AEGIS_ENGINE_URL=http://engine:9000 \
+AEGIS_SDK_API_KEY="$AEGIS_SDK_API_KEY" \
+AEGIS_HONEYPOT_URL=http://honeypot:5000 \
+AEGIS_GATEWAY_CONTROL_TOKEN="$AEGIS_GATEWAY_CONTROL_TOKEN" \
+node gateway/server.js
+```
+
+You can also toggle `inline_protect: true` per service route via `POST :8081/upstreams`.
 
 ---
 
@@ -39,7 +57,7 @@ const aegis = aegisAutopilot({
   // Anti-IP-spoofing: ONLY trust X-Forwarded-For from your ingress / load balancer CIDRs
   trustProxy: true,
   trustedProxies: ['127.0.0.1/32', '10.0.0.0/8', '172.16.0.0/12'],
-  // Streaming bounded peek window (default 64 KB, configurable up to 128 KB / 131072):
+  // Streaming bounded peek window (default 128 KB / 131072, configurable up to 256 KB / 262144):
   // inspects padded attacks while streaming >1.5 MB uploads byte-for-byte intact
   maxInspectBytes: 131072,
   // Safe response cache memory bounds

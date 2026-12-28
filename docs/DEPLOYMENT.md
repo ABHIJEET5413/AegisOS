@@ -1,4 +1,4 @@
-# AegisOS v3.1 Production Deployment Guide
+# AegisOS v4.0 Production Deployment Guide
 
 ## 1. Quick Credential & Config Bootstrap (`aegis` CLI)
 
@@ -54,9 +54,19 @@ services:
     internal_port: 4002
 ```
 
+### Zero-Code Edge Protection Mode (Protect Any Language Without SDK Edits)
+Set `GATEWAY_INLINE_PROTECT=true` and `INITIAL_UPSTREAMS` in `.env` to protect any Java, Rust, PHP, Ruby, .NET, or legacy HTTP service directly at the Gateway edge (`:8080`) with zero application code changes:
+
+```bash
+# In .env:
+#   GATEWAY_INLINE_PROTECT=true
+#   INITIAL_UPSTREAMS=http://your-service:8000
+docker compose up -d --build
+```
+
 ### Standalone Single-Container Engine + War Room
 ```bash
-docker build -f Dockerfile.standalone -t aegis-os/autonomous-engine:3.1.0 .
+docker build -f Dockerfile.standalone -t aegis-os/autonomous-engine:4.0.0 .
 docker run -d \
   -p 9000:9000 -p 3001:3001 \
   -e AEGIS_ENV=production \
@@ -64,7 +74,7 @@ docker run -d \
   -e AEGIS_ADMIN_API_KEY="$AEGIS_ADMIN_API_KEY" \
   -e AEGIS_HONEYPOT_API_KEY="$AEGIS_HONEYPOT_API_KEY" \
   -e CORS_ORIGINS="http://localhost:3001" \
-  aegis-os/autonomous-engine:3.1.0
+  aegis-os/autonomous-engine:4.0.0
 ```
 
 ---

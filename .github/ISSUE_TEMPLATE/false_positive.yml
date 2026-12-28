@@ -1,0 +1,39 @@
+name: WAF / ML False Positive Report
+description: Report a legitimate benign request incorrectly flagged by AegisOS rules, tokenizer, or pure ML
+labels: ["false-positive", "detection"]
+body:
+  - type: dropdown
+    id: layer
+    attributes:
+      label: Detection Layer Triggered
+      options:
+        - Built-in OWASP Rule (builtin-*)
+        - Lexical Grammar Tokenizer (tokenizer-sqli / tokenizer-xss)
+        - Adaptive Immunity Auto-Rule (auto-*)
+        - Pure Unsupervised IsolationForest ML (ml-isolation-forest)
+        - Threat-Intelligence Feed (threat-feed:*)
+        - Unknown
+    validations:
+      required: true
+  - type: input
+    id: rule_id
+    attributes:
+      label: Rule ID / Reason Returned
+      placeholder: "e.g., builtin-xss-uri-scheme or tokenizer-sqli"
+  - type: textarea
+    id: payload
+    attributes:
+      label: Sanitized Benign Request Sample
+      description: Redact any tokens, PII, or credentials before pasting!
+      placeholder: |
+        Method: POST
+        Path: /api/v1/documents
+        Query: ...
+        Body: ...
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Application / Content-Type Context
+      placeholder: "e.g., application/json, GraphQL query, Markdown editor, O'Brien customer search"

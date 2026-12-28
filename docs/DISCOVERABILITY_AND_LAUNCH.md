@@ -26,7 +26,7 @@ Upload `website/public/og-card.svg` (or a 1280×640 PNG export of it) under **Se
 
 ---
 
-## 2. Exact Release & Registry Publishing Commands (`v4.0.0`)
+## 2. Exact Release & Registry Publishing Commands (`v5.0.0`)
 
 ### A. Enable GitHub Pages (SEO Docs Site)
 1. In GitHub repo **Settings → Pages → Build and deployment**, set **Source** to **GitHub Actions**.
@@ -37,8 +37,8 @@ Upload `website/public/og-card.svg` (or a 1280×640 PNG export of it) under **Se
 Ensure repository secrets (`NPM_TOKEN`, `PYPI_API_TOKEN`) are configured under **Settings → Secrets and variables → Actions**, then push the signed release tag:
 
 ```bash
-git tag -a v4.0.0 -m "AegisOS v4.0.0 — Full Detection Hardening, Zero-Code Edge Mode, 22-Feature Pure ML & SEO Docs"
-git push origin v4.0.0
+git tag -a v5.0.0 -m "AegisOS v5.0.0 — Go Edge Gateway, Envoy ext_authz, Positive-Security OpenAPI, BOLA, GraphQL/gRPC, Code-Sink RASP, Java SDK, Stateful Honeypot & eBPF"
+git push origin v5.0.0
 ```
 
 ### C. Manual Registry Verification / Publish Commands (if running locally)
@@ -67,25 +67,26 @@ twine upload dist/*
 ```
 
 #### 3. Go Module (`pkg.go.dev` automatic indexing)
-Once tag `sdk/go/v4.0.0` (and `v4.0.0`) is pushed to GitHub, trigger immediate `pkg.go.dev` indexing:
+Once tag `sdk/go/v5.0.0` (and `v5.0.0`) is pushed to GitHub, trigger immediate `pkg.go.dev` indexing:
 ```bash
-git tag sdk/go/v4.0.0 && git push origin sdk/go/v4.0.0
-curl -s "https://proxy.golang.org/github.com/!a!b!h!i!j!e!e!t5413/!aegis!o!s/sdk/go/@v/v4.0.0.info"
+git tag sdk/go/v5.0.0 && git push origin sdk/go/v5.0.0
+curl -s "https://proxy.golang.org/github.com/!a!b!h!i!j!e!e!t5413/!aegis!o!s/sdk/go/@v/v5.0.0.info"
 ```
 
 #### 4. Multi-Arch Docker Images (GHCR)
 ```bash
-docker buildx build --platform linux/amd64,linux/arm64 -f engine/Dockerfile -t ghcr.io/abhijeet5413/aegisos-engine:4.0.0 -t ghcr.io/abhijeet5413/aegisos-engine:latest --push .
-docker buildx build --platform linux/amd64,linux/arm64 -f gateway/Dockerfile -t ghcr.io/abhijeet5413/aegisos-gateway:4.0.0 -t ghcr.io/abhijeet5413/aegisos-gateway:latest --push .
-docker buildx build --platform linux/amd64,linux/arm64 -f honeypot/Dockerfile -t ghcr.io/abhijeet5413/aegisos-honeypot:4.0.0 -t ghcr.io/abhijeet5413/aegisos-honeypot:latest --push .
-docker buildx build --platform linux/amd64,linux/arm64 -f dashboard/Dockerfile -t ghcr.io/abhijeet5413/aegisos-dashboard:4.0.0 -t ghcr.io/abhijeet5413/aegisos-dashboard:latest --push .
+docker buildx build --platform linux/amd64,linux/arm64 -f engine/Dockerfile -t ghcr.io/abhijeet5413/aegis-engine:5.0.0 -t ghcr.io/abhijeet5413/aegis-engine:latest --push .
+docker buildx build --platform linux/amd64,linux/arm64 -f gateway-go/Dockerfile -t ghcr.io/abhijeet5413/aegis-gateway-go:5.0.0 -t ghcr.io/abhijeet5413/aegis-gateway-go:latest --push .
+docker buildx build --platform linux/amd64,linux/arm64 -f gateway/Dockerfile -t ghcr.io/abhijeet5413/aegis-gateway:5.0.0 -t ghcr.io/abhijeet5413/aegis-gateway:latest --push .
+docker buildx build --platform linux/amd64,linux/arm64 -f honeypot/Dockerfile -t ghcr.io/abhijeet5413/aegis-honeypot:5.0.0 -t ghcr.io/abhijeet5413/aegis-honeypot:latest --push .
+docker buildx build --platform linux/amd64,linux/arm64 -f dashboard/Dockerfile -t ghcr.io/abhijeet5413/aegis-dashboard:5.0.0 -t ghcr.io/abhijeet5413/aegis-dashboard:latest --push .
 ```
 
 #### 5. Helm Chart (GHCR OCI + Artifact Hub)
 ```bash
 helm lint deploy/helm/aegis-os
 helm package deploy/helm/aegis-os --destination dist/charts
-helm push dist/charts/aegis-os-4.0.0.tgz oci://ghcr.io/abhijeet5413/charts
+helm push dist/charts/aegis-os-5.0.0.tgz oci://ghcr.io/abhijeet5413/charts
 ```
 Then register `oci://ghcr.io/abhijeet5413/charts/aegis-os` on **https://artifacthub.io** (using `deploy/helm/aegis-os/artifacthub-repo.yml` for verified publisher status).
 
@@ -93,7 +94,7 @@ Then register `oci://ghcr.io/abhijeet5413/charts/aegis-os` on **https://artifact
 
 ## 3. High-Signal Developer Communities & Directories Launch Checklist
 
-Submit concise, benchmark-backed announcements (leading with empirical numbers: **95.20% GoTestWAF, 100% True Negative, Zero-Code Edge Mode, <0.4 ms SDK overhead, 100% MIT**):
+Submit concise, benchmark-backed announcements (leading with empirical v5.0 numbers: **90.09% Full-Protocol GoTestWAF across REST+SOAP+GraphQL+gRPC with 100% True Negative, Go Edge Gateway 3,249 req/s, Code-Sink RASP, Stateful Honeypot, <0.35 ms SDK overhead, 100% MIT**):
 
 ### Awesome Lists & Open-Source Catalogs (Pull Requests)
 - [ ] `sbilly/awesome-security` (Web Application Firewall / Active Deception)
@@ -101,13 +102,13 @@ Submit concise, benchmark-backed announcements (leading with empirical numbers: 
 - [ ] `wmariuss/awesome-devops` & `TaptuIT/awesome-devsecops`
 - [ ] `sindresorhus/awesome-nodejs` (`aegis-sdk-node` under Security / Express middleware)
 - [ ] `mjhea0/awesome-fastapi` (`aegis-sdk-python` under Security / Middleware)
-- [ ] `avelino/awesome-go` (`sdk/go` under Security / HTTP Middleware)
+- [ ] `avelino/awesome-go` (`sdk/go` & `gateway-go` under Security / HTTP Middleware)
 - [ ] `ramitsurana/awesome-kubernetes` (Helm chart & self-healing security)
 - [ ] **Artifact Hub** (`deploy/helm/aegis-os`)
 - [ ] **CNCF Cloud Native Landscape** (Runtime / API Gateway & Security category PR)
 - [ ] **OWASP Open-Source Security Tooling Community**
 
 ### Launch Posts & Technical Deep Dives
-- [ ] **Show HN (Hacker News)**: *"Show HN: AegisOS – Open-source autonomous WAF, OpenAPI shadow honeypot & self-healing API gateway (95.2% GoTestWAF, 0% FP)"* — include direct link to live benchmarks and architectural tradeoffs (honest pure-ML separation!).
-- [ ] **Reddit `r/selfhosted`**, **`r/netsec`**, **`r/devops`**, **`r/kubernetes`**, **`r/node`**, **`r/FastAPI`**, **`r/golang`**: Tailor each post to the audience (Zero-Code Edge Mode for `r/selfhosted`/`r/devops`; 3-line SDKs for language subs; anti-evasion canonicalizer + unmodified GoTestWAF scorecard for `r/netsec`).
-- [ ] **Dev.to / Hashnode / Medium Engineering Post**: *"Why We Stripped Every Regex Out of Our ML WAF Detector (And How We Still Hit 95.2% on GoTestWAF With 0% False Positives)"* — high-retention technical story linking directly to the repo and docs site.
+- [ ] **Show HN (Hacker News)**: *"Show HN: AegisOS v5 – Open-source autonomous WAF, Code-Sink RASP, stateful OpenAPI shadow honeypot & self-healing Go/Envoy gateway (90.09% full-protocol GoTestWAF, 0% FP)"* — include direct link to live benchmarks and honest dual-benchmark tradeoffs.
+- [ ] **Reddit `r/selfhosted`**, **`r/netsec`**, **`r/devops`**, **`r/kubernetes`**, **`r/node`**, **`r/FastAPI`**, **`r/golang`**: Tailor each post to the audience (Go Edge Gateway Zero-Code Mode for `r/selfhosted`/`r/devops`; 3-line SDKs + Code-Sink RASP for language subs; honest GoTestWAF + unseen OWASP CRS v4 scorecards for `r/netsec`).
+- [ ] **Dev.to / Hashnode / Medium Engineering Post**: *"Why We Stripped Every Regex Out of Our ML WAF Detector — and Benchmarked AegisOS v5 Against Both GoTestWAF and Unseen OWASP CRS v4"* — high-retention technical story linking directly to the repo and docs site.

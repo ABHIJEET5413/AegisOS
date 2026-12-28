@@ -355,7 +355,7 @@ helm upgrade --install aegis deploy/helm/aegis-os \\
   },
   {
     route: '/architecture/',
-    title: 'Architecture & MAPE-K Control Loop — AegisOS v4.0',
+    title: 'Architecture & MAPE-K Control Loop — AegisOS v5.0',
     description:
       'Deep dive into AegisOS MAPE-K architecture: Zero-Code Edge Gateway, thin Node/Python/Go SDKs, single-pass PreparedRequest, 36 OWASP rules + O(n) tokenizer, 22-feature pure unsupervised IsolationForest, OpenAPI Shadow Honeypot, and multi-service orchestrators.',
     keywords:
@@ -477,7 +477,7 @@ Clients ──▶ Multi-Service Streaming Gateway (:8080) [Optional Zero-Code Ed
         <thead>
           <tr>
             <th>Capability</th>
-            <th>AegisOS v4.0</th>
+            <th>AegisOS v5.0</th>
             <th>Coraza / ModSecurity</th>
             <th>SafeLine</th>
             <th>CrowdSec</th>
@@ -487,14 +487,14 @@ Clients ──▶ Multi-Service Streaming Gateway (:8080) [Optional Zero-Code Ed
         </thead>
         <tbody>
           <tr><td><strong>License &amp; Self-Hosted</strong></td><td class="ok">100% MIT · Local/Cloud</td><td class="ok">Apache-2.0</td><td>GPL/Commercial tiers</td><td class="ok">MIT + Cloud CTI</td><td>Apache-2.0 + SaaS mgmt</td><td class="no">Proprietary SaaS</td></tr>
-          <tr><td><strong>Zero-Code Reverse Proxy Mode</strong></td><td class="ok">Yes (Gateway Edge)</td><td class="ok">Yes (Nginx/Envoy/Caddy)</td><td class="ok">Yes (Nginx proxy)</td><td>Bouncer plugin</td><td class="ok">Yes (Nginx/Envoy/K8s)</td><td class="ok">Edge CDN proxy</td></tr>
-          <tr><td><strong>Native In-App SDKs (RASP)</strong></td><td class="ok">Node, Python, Go (3 lines)</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td></tr>
-          <tr><td><strong>Dynamic OpenAPI Shadow Honeypot</strong></td><td class="ok">Built-in + Canary Tracking</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td></tr>
+          <tr><td><strong>Zero-Code Reverse Proxy Mode</strong></td><td class="ok">Yes (Go/Node Gateway + Envoy)</td><td class="ok">Yes (Nginx/Envoy/Caddy)</td><td class="ok">Yes (Nginx proxy)</td><td>Bouncer plugin</td><td class="ok">Yes (Nginx/Envoy/K8s)</td><td class="ok">Edge CDN proxy</td></tr>
+          <tr><td><strong>Native In-App SDKs (RASP)</strong></td><td class="ok">Node, Python, Go, Java + Code-Sink RASP</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td></tr>
+          <tr><td><strong>Stateful OpenAPI Shadow Honeypot</strong></td><td class="ok">Built-in Per-Session CRUD + Canaries</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td></tr>
           <tr><td><strong>Adaptive Auto-Rule Extraction + Governance</strong></td><td class="ok">Yes (shadow/approval/auto)</td><td class="no">Manual CRS tuning</td><td>Semantic AST</td><td>IP blocklists</td><td>ML model updates</td><td>Managed rules</td></tr>
           <tr><td><strong>Pure Unsupervised Per-Service ML</strong></td><td class="ok">22-feat IsolationForest</td><td class="no">Rule-only</td><td>Semantic parser</td><td>Log scenarios</td><td class="ok">Contextual ML</td><td class="ok">Enterprise tier</td></tr>
-          <tr><td><strong>Self-Healing &amp; Replica Auto-Scaling</strong></td><td class="ok">Docker, K8s &amp; Webhook</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td></tr>
+          <tr><td><strong>Self-Healing &amp; Replica Auto-Scaling</strong></td><td class="ok">Docker, K8s, Webhook + eBPF</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td></tr>
           <tr><td><strong>Safe HTTP Caching &amp; DB Health Hooks</strong></td><td class="ok">Built-in</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td>CDN caching only</td></tr>
-          <tr><td><strong>Body Inspection Window</strong></td><td class="ok">128 KB default (256 KB max)</td><td class="ok">Configurable</td><td class="ok">Configurable</td><td>Log-based</td><td class="ok">Configurable</td><td class="ok">128 KB (Pro/Ent)</td></tr>
+          <tr><td><strong>Body Inspection Window</strong></td><td class="ok">128 KB head + 16 KB tail</td><td class="ok">Configurable</td><td class="ok">Configurable</td><td>Log-based</td><td class="ok">Configurable</td><td class="ok">128 KB (Pro/Ent)</td></tr>
         </tbody>
       </table>
     </div>
@@ -507,9 +507,9 @@ Clients ──▶ Multi-Service Streaming Gateway (:8080) [Optional Zero-Code Ed
   },
   {
     route: '/deployment/',
-    title: 'Production Deployment Guide (Zero-Code, Docker, Kubernetes & Helm) — AegisOS v4.0',
+    title: 'Production Deployment Guide (Zero-Code, Docker, Kubernetes & Helm) — AegisOS v5.0',
     description:
-      'Deploy AegisOS v4.0 in production using the aegis CLI, Docker Compose (SQLite WAL or Postgres+Redis HA), or the hardened Kubernetes Helm chart with PVCs, NetworkPolicy, PDB, HPA, and Prometheus ServiceMonitor.',
+      'Deploy AegisOS v5.0 in production using the aegis CLI, Go Edge Gateway, Envoy ext_authz, Docker Compose (SQLite WAL or Postgres+Redis HA), or the hardened Kubernetes Helm chart with PVCs, NetworkPolicy, PDB, HPA, and Prometheus ServiceMonitor.',
     keywords:
       'AegisOS Kubernetes Helm, Docker Compose WAF, self-healing Kubernetes deployment, zero-code API gateway deployment',
     body: `
@@ -553,7 +553,7 @@ helm upgrade --install aegis deploy/helm/aegis-os \\
   },
   {
     route: '/security/',
-    title: 'Security Model & Hardening Architecture — AegisOS v4.0',
+    title: 'Security Model & Hardening Architecture — AegisOS v5.0',
     description:
       'Fail-closed scoped control-plane authentication, anti-IP-spoofing right-to-left CIDR resolution, private-data-safe HTTP caching, ReDoS linear-time guarantee, and vulnerability disclosure policy.',
     keywords:

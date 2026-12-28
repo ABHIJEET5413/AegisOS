@@ -488,7 +488,7 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 			ch, cm, ce, cmem, cem := m.responseCache.Stats()
 			writeJSON(w, http.StatusOK, map[string]any{
 				"sdk":               "aegis-sdk-go",
-				"version":           "4.0.0",
+				"version":           "5.0.0",
 				"mode":              m.cfg.Mode,
 				"service_name":      m.cfg.ServiceName,
 				"replica_id":        m.cfg.ReplicaID,

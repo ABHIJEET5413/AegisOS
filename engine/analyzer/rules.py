@@ -22,7 +22,7 @@ class RuleMatch:
     matched_text: str = ""
 
 
-# 36 Linear-time, ReDoS-verified OWASP v4.0 heuristic rules.
+# 36 Linear-time, ReDoS-verified OWASP v5.0 heuristic rules.
 # Every rule is validated by `is_redos_safe()` at startup and evaluated against multi-pass
 # canonicalized + Base64-decoded inputs with >= 98.5% True Negative on benign corpora.
 BUILTIN_RULES: List[Dict[str, Any]] = [
@@ -529,7 +529,7 @@ _SCANNER_UA_SIGNATURES = (
 
 class HeuristicRuleEngine:
     """
-    Linear-time, ReDoS-safe OWASP v4.0 analyzer combining:
+    Linear-time, ReDoS-safe OWASP v5.0 analyzer combining:
       1. Multi-pass anti-evasion canonicalizer (URL/HTML/Unicode/UTF-7/overlong-UTF8/Base64/null-byte/SQL-comment)
       2. Active dynamic Adaptive Immunity rules (literal-hint screened)
       3. 36 ReDoS-verified built-in OWASP rules

@@ -452,7 +452,7 @@ class ServiceAnomalyModel:
         self.active_cols: List[int] = list(range(len(FEATURE_NAMES)))
         self.metadata: Dict[str, Any] = {
             "service_name": service_name,
-            "model_type": "Pure Unsupervised IsolationForest + StandardScaler (22-feature v4.0)",
+            "model_type": "Pure Unsupervised IsolationForest + StandardScaler (22-feature v5.0)",
             "runtime": "compiled-iforest",
             "feature_names": FEATURE_NAMES,
             "num_features": len(FEATURE_NAMES),
@@ -659,7 +659,7 @@ class ServiceAnomalyModel:
 
         meta = {
             "service_name": self.service_name,
-            "model_type": "Pure Unsupervised IsolationForest + StandardScaler (22-feature v4.0)",
+            "model_type": "Pure Unsupervised IsolationForest + StandardScaler (22-feature v5.0)",
             "runtime": "onnxruntime" if onnx_ok else "compiled-iforest",
             "feature_names": FEATURE_NAMES,
             "num_features": len(FEATURE_NAMES),

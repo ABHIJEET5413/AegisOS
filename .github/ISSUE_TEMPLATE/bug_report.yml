@@ -8,11 +8,13 @@ body:
       label: Component
       options:
         - Autonomous Engine (Python/FastAPI)
-        - Streaming Gateway / Zero-Code Edge Mode
+        - Streaming Gateway / Zero-Code Edge Mode (Go / Node)
+        - Envoy ext_authz Integration
         - Node.js SDK (aegis-sdk-node)
         - Python SDK (ASGI / WSGI)
         - Go SDK (sdk/go)
-        - Dynamic OpenAPI Shadow Honeypot
+        - Java 17 / Spring Boot SDK (sdk/java)
+        - Stateful OpenAPI Shadow Honeypot
         - War Room Dashboard
         - Kubernetes / Helm / Docker Compose
         - CLI (aegis)
@@ -22,7 +24,7 @@ body:
     id: version
     attributes:
       label: AegisOS Version
-      placeholder: "e.g., 4.0.0"
+      placeholder: "e.g., 5.0.0"
     validations:
       required: true
   - type: textarea

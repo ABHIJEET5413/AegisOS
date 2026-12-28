@@ -372,7 +372,7 @@ class AegisWSGIMiddleware:
                 "200 OK",
                 {
                     "sdk": "aegis-sdk-python-wsgi",
-                    "version": "4.0.0",
+                    "version": "5.0.0",
                     "mode": self.mode,
                     "service_name": self.service_name,
                     "replica_id": self.replica_id,

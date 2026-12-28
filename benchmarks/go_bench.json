@@ -1,0 +1,8 @@
+{
+  "benchmark": "BenchmarkMiddlewareFastPath-12",
+  "toolchain": "golang:1.22",
+  "iterations": 4563,
+  "ns_per_op": 292740,
+  "bytes_per_op": 2520,
+  "allocs_per_op": 27
+}

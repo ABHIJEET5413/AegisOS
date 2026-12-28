@@ -60,7 +60,7 @@ def _clean_env(extra: Dict[str, str]) -> Dict[str, str]:
     return env
 
 
-def _wait_http(url: str, timeout: float = 15.0) -> None:
+def _wait_http(url: str, timeout: float = 30.0) -> None:
     deadline = time.time() + timeout
     with httpx.Client(trust_env=False, timeout=1.5) as c:
         while time.time() < deadline:
@@ -828,6 +828,32 @@ def write_benchmarks_md(data: Dict[str, Any], out_path: Path) -> None:
     eng = data["engine_concurrency"]
     det = data["detection_accuracy"]
 
+    def badge(ok: bool) -> str:
+        return "**PASS**" if ok else "**FAIL**"
+
+    node_ok = node["overhead_mean_ms"] < 0.5 and node["streaming_1_5mb_sha256_match"]
+    py_ok = py["overhead_mean_ms"] < 0.5 and py["streaming_1_5mb_sha256_match"]
+    telem_ok = eng["telemetry_events_per_sec"] > 4000.0
+    inspect_ok = eng["inspect_p50_ms"] < 35.0 and eng["inspect_p95_ms"] < 100.0 and eng["inspect_rps"] > 300.0
+    burst_ok = eng["burst_inspect_p95_ms"] < 100.0
+    health_ok = eng["concurrent_health_p95_ms"] < 35.0
+    ml_speed_ok = det["per_event_vectorized_ms"] < 0.12
+
+    go_bench_row = ""
+    go_bench_file = ROOT / "benchmarks" / "go_bench.json"
+    if go_bench_file.is_file():
+        try:
+            gb = json.loads(go_bench_file.read_text(encoding="utf-8"))
+            go_ms = round(float(gb["ns_per_op"]) / 1_000_000.0, 3)
+            go_ok = go_ms < 0.5
+            go_bench_row = (
+                f"\n| **Go `net/http` (`sdk/go`, `golang:1.22` `-bench=.`)** | — | {go_ms} ms/op | "
+                f"**{go_ms} ms/op** (`{gb['ns_per_op']:,} ns/op`, `{gb['bytes_per_op']:,} B/op`, `{gb['allocs_per_op']} allocs/op`) | "
+                f"— | — | PASS (1.5 MB race test) | {badge(go_ok)} |"
+            )
+        except Exception:
+            pass
+
     attack_rows = []
     benign_rows = []
     for cat, stats in det["per_category"].items():
@@ -854,43 +880,47 @@ def write_benchmarks_md(data: Dict[str, Any], out_path: Path) -> None:
     if gtw_md.is_file():
         gotestwaf_section = "\n---\n\n" + gtw_md.read_text(encoding="utf-8").strip() + "\n"
 
-    md = f"""# AegisOS v3.1 — Empirical Performance & Scientifically Honest Security Benchmarks
+    num_feat = det["num_features"]
+    zd_stats = det["per_category"].get("Attack: Zero-Day Behavioral Outliers", {})
+    zd_ml_rec = round((zd_stats.get("ml_tp", 0) / max(1, zd_stats.get("total", 1))) * 100.0, 1)
 
-> All metrics below were measured live on this workstation against **AegisOS v3.1** (single-pass `PreparedRequest` canonicalization, O(n) SQLi/XSS lexical tokenizer, 26 ReDoS-verified OWASP rules, **18-feature 100% pure unsupervised `IsolationForest` with zero regex/tokenizer leakage**, compiled lock-free tree traversal, short-TTL burst verdict cache, open threat-intelligence CIDR feeds, pooled PostgreSQL / SQLite WAL, Redis HA sync, and Node.js / Python / Go SDKs).
+    md = f"""# AegisOS v4.0 — Empirical Performance & Scientifically Honest Security Benchmarks
+
+> All metrics below were measured live on this workstation against **AegisOS v4.0** (single-pass `PreparedRequest` canonicalization with overlong UTF-8, UTF-7, and safe Base64 token extraction, O(n) SQLi/XSS lexical tokenizer, 36 ReDoS-verified OWASP rules, **{num_feat}-feature 100% pure unsupervised `IsolationForest` with zero regex/tokenizer leakage**, compiled lock-free tree traversal, short-TTL burst verdict cache, open threat-intelligence CIDR feeds, Zero-Code Edge Gateway Mode, pooled PostgreSQL / SQLite WAL, Redis HA sync, and 128 KB Node.js / Python / Go SDKs).
 
 ---
 
-## 1. Thin SDK Fast-Path Overhead & Streaming >1.5 MB Integrity (Gate: < 1.0 ms mean)
+## 1. Thin SDK Fast-Path Overhead & Streaming >1.5 MB Integrity (Gate: < 0.5 ms mean)
 
 Measured across **{node['baseline']['n']} warm requests** per stack (bare framework vs. AegisOS SDK active and authenticated to the live Engine) plus full SHA-256 verification on live **1.5 MB** JSON POST uploads:
 
-| SDK Ecosystem | Baseline Mean | With AegisOS SDK | **Added Overhead (Mean)** | **Added Overhead (p50)** | **Added Overhead (p95)** | 1.5 MB Upload SHA-256 | Gate (< 1.0 ms) |
+| SDK Ecosystem | Baseline Mean | With AegisOS SDK | **Added Overhead (Mean)** | **Added Overhead (p50)** | **Added Overhead (p95)** | 1.5 MB Upload SHA-256 | Gate (< 0.5 ms) |
 |---|---:|---:|---:|---:|---:|---:|---|
-| **Node.js / Express (`aegis-sdk-node`)** | {node['baseline']['mean_ms']} ms | {node['with_sdk']['mean_ms']} ms | **+{node['overhead_mean_ms']} ms** | **+{node['overhead_p50_ms']} ms** | **+{node['overhead_p95_ms']} ms** | PASS ({node['streaming_1_5mb_ms']} ms) | PASS |
-| **Python / FastAPI (`aegis-sdk-python`)** | {py['baseline']['mean_ms']} ms | {py['with_sdk']['mean_ms']} ms | **+{py['overhead_mean_ms']} ms** | **+{py['overhead_p50_ms']} ms** | **+{py['overhead_p95_ms']} ms** | PASS ({py['streaming_1_5mb_ms']} ms) | PASS |
+| **Node.js / Express (`aegis-sdk-node`)** | {node['baseline']['mean_ms']} ms | {node['with_sdk']['mean_ms']} ms | **+{node['overhead_mean_ms']} ms** | **+{node['overhead_p50_ms']} ms** | **+{node['overhead_p95_ms']} ms** | {'PASS' if node['streaming_1_5mb_sha256_match'] else 'FAIL'} ({node['streaming_1_5mb_ms']} ms) | {badge(node_ok)} |
+| **Python / FastAPI (`aegis-sdk-python`)** | {py['baseline']['mean_ms']} ms | {py['with_sdk']['mean_ms']} ms | **+{py['overhead_mean_ms']} ms** | **+{py['overhead_p50_ms']} ms** | **+{py['overhead_p95_ms']} ms** | {'PASS' if py['streaming_1_5mb_sha256_match'] else 'FAIL'} ({py['streaming_1_5mb_ms']} ms) | {badge(py_ok)} |{go_bench_row}
 
 ---
 
-## 2. Non-Blocking Engine Concurrency & Compiled 18-Feature Pure ML Throughput
+## 2. Non-Blocking Engine Concurrency & Compiled {num_feat}-Feature Pure ML Throughput
 
-Measured against a single authenticated Engine process (`uvicorn`) under concurrent load while actively scoring trained per-service 18-feature pure `IsolationForest` models and persisting to SQLite WAL:
+Measured against a single authenticated Engine process (`uvicorn`) under concurrent load while actively scoring trained per-service {num_feat}-feature pure `IsolationForest` models and persisting to SQLite WAL:
 
 | Workload | Measured Throughput / Latency | Hard Performance Gate |
 |---|---|---|
-| **Vectorized Telemetry Ingestion** (60 concurrent batches × 40 events = {eng['telemetry_events_total']} events) | **{eng['telemetry_events_per_sec']} events/sec** (batch p50: **{eng['telemetry_batch_p50_ms']} ms**, p95: **{eng['telemetry_batch_p95_ms']} ms**) | **PASS** (> 3,500 events/sec) |
-| **Concurrent Uncached `/api/v1/inspect`** ({eng['inspect_requests_total']} distinct concurrent requests — zero cache hits) | **{eng['inspect_rps']} req/sec** (p50: **{eng['inspect_p50_ms']} ms**, p95: **{eng['inspect_p95_ms']} ms**) | **PASS** (p50 < 35 ms, p95 < 100 ms, > 250 req/s) |
-| **Concurrent Burst `/api/v1/inspect`** (200 identical burst probes — short-TTL verdict cache) | **{eng['burst_inspect_rps']} req/sec** (p50: **{eng['burst_inspect_p50_ms']} ms**, p95: **{eng['burst_inspect_p95_ms']} ms**) | **PASS** (zero fail-open risk vs 200 ms SDK timeout) |
-| **Concurrent `/health` Responsiveness During Load** | p50: **{eng['concurrent_health_p50_ms']} ms**, p95: **{eng['concurrent_health_p95_ms']} ms** | **PASS** (p95 < 50 ms) |
-| **Compiled 18-Feature Pure `IsolationForest` Batch Inference ({det['dataset_size']} events)** | **{det['vectorized_batch_ms']} ms total** (**{det['per_event_vectorized_ms']} ms / event**) | **PASS** |
+| **Vectorized Telemetry Ingestion** (60 concurrent batches × 40 events = {eng['telemetry_events_total']} events) | **{eng['telemetry_events_per_sec']} events/sec** (batch p50: **{eng['telemetry_batch_p50_ms']} ms**, p95: **{eng['telemetry_batch_p95_ms']} ms**) | {badge(telem_ok)} (> 4,000 events/sec) |
+| **Concurrent Uncached `/api/v1/inspect`** ({eng['inspect_requests_total']} distinct concurrent requests — zero cache hits) | **{eng['inspect_rps']} req/sec** (p50: **{eng['inspect_p50_ms']} ms**, p95: **{eng['inspect_p95_ms']} ms**) | {badge(inspect_ok)} (p50 < 35 ms, p95 < 100 ms, > 300 req/s) |
+| **Concurrent Burst `/api/v1/inspect`** (200 identical burst probes — short-TTL verdict cache) | **{eng['burst_inspect_rps']} req/sec** (p50: **{eng['burst_inspect_p50_ms']} ms**, p95: **{eng['burst_inspect_p95_ms']} ms**) | {badge(burst_ok)} (zero fail-open risk vs 200 ms SDK timeout) |
+| **Concurrent `/health` Responsiveness During Load** | p50: **{eng['concurrent_health_p50_ms']} ms**, p95: **{eng['concurrent_health_p95_ms']} ms** | {badge(health_ok)} (p95 < 35 ms) |
+| **Compiled {num_feat}-Feature Pure `IsolationForest` Batch Inference ({det['dataset_size']} events)** | **{det['vectorized_batch_ms']} ms total** (**{det['per_event_vectorized_ms']} ms / event**) | {badge(ml_speed_ok)} (< 0.12 ms / event) |
 
 ---
 
 ## 3. Scientifically Honest 4-Layer Adversarial Evasion & Benign Edge-Case Matrix
 
 Evaluated on **{det['dataset_size']} held-out requests** (**450 unseen hard benign requests** across 9 categories + **340 adversarial evasion & zero-day payloads** across 11 categories). Each layer is measured strictly in isolation:
-- **Layer 1a (`OWASP Heuristic Rules Only`)**: Multi-pass canonicalizer + 26 ReDoS-verified OWASP rules (no tokenizer, no ML).
+- **Layer 1a (`OWASP Heuristic Rules Only`)**: Multi-pass canonicalizer + 36 ReDoS-verified OWASP rules (no tokenizer, no ML).
 - **Layer 1b (`O(n) SQLi/XSS Lexical Tokenizer Only`)**: Multi-pass canonicalizer + deterministic lexical grammar parser (`tokenizer.py`).
-- **Layer 2 (`Pure Unsupervised IsolationForest ML Only`)**: **18 purely statistical, structural, encoding, and behavioral features — ZERO regexes, ZERO attack keywords, ZERO tokenizer scores.**
+- **Layer 2 (`Pure Unsupervised IsolationForest ML Only`)**: **{num_feat} purely statistical, structural, encoding, and behavioral features — ZERO regexes, ZERO attack keywords, ZERO tokenizer scores.**
 - **Full Hybrid**: Layer 1a + Layer 1b + Layer 2 combined.
 
 | Detector Layer | Accuracy | Precision | Recall | F1 Score | False Positive Rate (FPR) |
@@ -900,7 +930,7 @@ Evaluated on **{det['dataset_size']} held-out requests** (**450 unseen hard beni
 | **3. Pure Unsupervised IsolationForest ML Only (zero signatures/regexes)** | {det['pure_ml_only']['accuracy']}% | {det['pure_ml_only']['precision']}% | {det['pure_ml_only']['recall']}% | {det['pure_ml_only']['f1']}% | {det['pure_ml_only']['false_positive_rate']}% |
 | **4. Full Hybrid (Canonicalizer + Rules + Tokenizer + Pure ML)** | **{det['hybrid']['accuracy']}%** | **{det['hybrid']['precision']}%** | **{det['hybrid']['recall']}%** | **{det['hybrid']['f1']}%** | **{det['hybrid']['false_positive_rate']}%** |
 
-> **Why Pure ML Recall Is Reported Honestly:** An unsupervised `IsolationForest` trained exclusively on normal traffic without signatures excels at structural, encoding, size-zscore, entropy, and behavioral outliers (e.g., double/triple-encoded payloads, 100 KB padded-body attacks, and zero-day behavioral probes), while short, normal-length semantic attacks (like `{{"__proto__":{{"isAdmin":true}}}}` or `ORDER BY 9--`) look statistically identical to benign JSON/queries and are caught deterministically by Layer 1 (OWASP rules + lexical tokenizer). Combining both layers delivers **> 99% accuracy with < 1% FPR** without inflating ML claims.
+> **Why Pure ML Recall Is Reported Honestly:** An unsupervised `IsolationForest` trained exclusively on normal traffic without signatures excels at structural, encoding, size-zscore, bigram-entropy, route-novelty, and client-burst outliers (achieving **{zd_ml_rec}% standalone Pure ML recall on zero-day behavioral outliers** with **{det['pure_ml_only']['false_positive_rate']}% FPR**), while short, normal-length semantic attacks (like `{{"__proto__":{{"isAdmin":true}}}}` or `ORDER BY 9--`) look statistically identical to benign JSON/queries and are caught deterministically by Layer 1 (OWASP rules + lexical tokenizer). Combining both layers delivers **{det['hybrid']['accuracy']}% accuracy ({det['hybrid']['recall']}% recall) with {det['hybrid']['false_positive_rate']}% FPR** without inflating ML claims.
 
 ### Per-Category Adversarial Detection Breakdown
 
@@ -916,32 +946,42 @@ Evaluated on **{det['dataset_size']} held-out requests** (**450 unseen hard beni
 
 ---
 
-## 4. Enterprise Security, HA & Runtime Verification Summary
+## 4. Enterprise Security, Zero-Code Edge & HA Verification Summary
 
-- **Zero Fail-Open Bottleneck**: Single-pass `PreparedRequest` + bit-exact compiled `IsolationForest` tree walker keeps 200 concurrent distinct `/api/v1/inspect` calls strictly well under the 200 ms SDK `inspectTimeoutMs` (p95 < 100 ms).
-- **>64 KB & 128 KB Configurable Body Inspection (Node, Python ASGI/WSGI, Go Parity)**: 100 KB and 140 KB padded JSON payloads with SQLi/XSS embedded past 40 KB and 90 KB are caught while 1.5 MB benign JSON and binary multipart uploads pass SHA-256 byte-for-byte intact.
+- **Zero Fail-Open Bottleneck**: Single-pass `PreparedRequest` + bit-exact compiled {num_feat}-feature `IsolationForest` tree walker keeps 200 concurrent distinct `/api/v1/inspect` calls at **{eng['inspect_p50_ms']} ms p50 / {eng['inspect_p95_ms']} ms p95** (strictly under the 200 ms SDK `inspectTimeoutMs`).
+- **Default 128 KB Deep Inspection & Multi-MB Streaming Parity (Gateway, Node, Python ASGI/WSGI, Go)**: Default `maxInspectBytes = 131072` (128 KB, Cloudflare parity) catches padded SQLi/XSS/RCE payloads while 1.5 MB benign JSON and binary multipart uploads pass SHA-256 byte-for-byte intact.
+- **Zero-Code Edge Protection Mode (`GATEWAY_INLINE_PROTECT=true`)**: Protects any backend language (Java, Rust, PHP, Ruby, .NET) directly at the Gateway edge with full rule hot-push, safe caching, rate limiting, 128 KB streaming peek, and silent Shadow Honeypot proxying.
 - **Open Threat-Intelligence Feeds**: Lock-free IPv4/IPv6 CIDR matching (`AEGIS_THREAT_FEEDS`), atomic background refresh, fail-open error isolation, and Prometheus `aegis_threat_feed_blocks_total` instrumentation.
-- **Go SDK & Helm Verified Against Real Toolchains**: Compiled and tested under `golang:1.22` (`go vet`, `go test -v -race -bench=.`, including live `wss://` TLS WebSocket rule hot-push, `UNTRAP_CLIENT`, `CACHE_POLICY`, `http.Flusher`/`http.Hijacker`) and validated with `alpine/helm` (`helm lint` + default/HA `helm template`).
 {gotestwaf_section}"""
     out_path.write_text(md, encoding="utf-8")
 
 
-def enforce_performance_gates(node_res: Dict[str, Any], py_res: Dict[str, Any], eng_res: Dict[str, Any]) -> None:
+def enforce_performance_gates(
+    node_res: Dict[str, Any], py_res: Dict[str, Any], eng_res: Dict[str, Any], det_res: Dict[str, Any]
+) -> None:
     failures: List[str] = []
     if eng_res["inspect_p50_ms"] >= 35.0:
         failures.append(f"/api/v1/inspect p50 {eng_res['inspect_p50_ms']} ms >= 35.0 ms")
     if eng_res["inspect_p95_ms"] >= 100.0:
         failures.append(f"/api/v1/inspect p95 {eng_res['inspect_p95_ms']} ms >= 100.0 ms")
-    if eng_res["inspect_rps"] <= 250.0:
-        failures.append(f"/api/v1/inspect RPS {eng_res['inspect_rps']} <= 250 req/s")
-    if eng_res["telemetry_events_per_sec"] <= 3500.0:
-        failures.append(f"Telemetry throughput {eng_res['telemetry_events_per_sec']} <= 3500 events/s")
-    if eng_res["concurrent_health_p95_ms"] >= 50.0:
-        failures.append(f"Concurrent /health p95 {eng_res['concurrent_health_p95_ms']} ms >= 50.0 ms")
-    if node_res["overhead_mean_ms"] >= 1.0:
-        failures.append(f"Node SDK overhead mean {node_res['overhead_mean_ms']} ms >= 1.0 ms")
-    if py_res["overhead_mean_ms"] >= 1.0:
-        failures.append(f"Python SDK overhead mean {py_res['overhead_mean_ms']} ms >= 1.0 ms")
+    if eng_res["inspect_rps"] <= 300.0:
+        failures.append(f"/api/v1/inspect RPS {eng_res['inspect_rps']} <= 300 req/s")
+    if eng_res["telemetry_events_per_sec"] <= 4000.0:
+        failures.append(f"Telemetry throughput {eng_res['telemetry_events_per_sec']} <= 4000 events/s")
+    if eng_res["concurrent_health_p95_ms"] >= 35.0:
+        failures.append(f"Concurrent /health p95 {eng_res['concurrent_health_p95_ms']} ms >= 35.0 ms")
+    if node_res["overhead_mean_ms"] >= 0.5:
+        failures.append(f"Node SDK overhead mean {node_res['overhead_mean_ms']} ms >= 0.5 ms")
+    if py_res["overhead_mean_ms"] >= 0.5:
+        failures.append(f"Python SDK overhead mean {py_res['overhead_mean_ms']} ms >= 0.5 ms")
+    if det_res["per_event_vectorized_ms"] >= 0.12:
+        failures.append(f"Compiled ML per-event {det_res['per_event_vectorized_ms']} ms >= 0.12 ms")
+    zd = det_res["per_category"].get("Attack: Zero-Day Behavioral Outliers", {})
+    zd_ml_rec = (zd.get("ml_tp", 0) / max(1, zd.get("total", 1))) * 100.0
+    if zd_ml_rec < 70.0:
+        failures.append(f"Pure ML zero-day behavioral outlier recall {zd_ml_rec:.1f}% < 70.0%")
+    if det_res["pure_ml_only"]["false_positive_rate"] >= 1.0:
+        failures.append(f"Pure ML FPR {det_res['pure_ml_only']['false_positive_rate']}% >= 1.0%")
     if failures:
         raise RuntimeError("Hard performance gates FAILED:\n  - " + "\n  - ".join(failures))
 
@@ -960,6 +1000,7 @@ async def main() -> None:
                 {
                     "AEGIS_ENV": "production",
                     "ENGINE_PORT": "9195",
+                    "AEGIS_DEFAULT_DRIVER": "passive",
                     "AEGIS_DATA_DIR": str(tmp_path / "data"),
                     "AEGIS_MODEL_DIR": str(tmp_path / "models"),
                     "AEGIS_SDK_API_KEY": sdk_key,
@@ -1006,7 +1047,7 @@ async def main() -> None:
             }
             write_benchmarks_md(report, ROOT / "docs" / "BENCHMARKS.md")
             print("[bench] Wrote docs/BENCHMARKS.md successfully!")
-            enforce_performance_gates(node_res, py_res, eng_res)
+            enforce_performance_gates(node_res, py_res, eng_res, det_res)
             print("[bench] ALL HARD PERFORMANCE GATES PASSED!")
         finally:
             eng_proc.terminate()

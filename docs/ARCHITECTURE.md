@@ -1,8 +1,8 @@
-# AegisOS — Production Architecture & Engineering Specification
+# AegisOS v4.0 — Production Architecture & Engineering Specification
 
 ## 1. Platform Overview
 
-**AegisOS** is an application-agnostic, multi-service **Autonomous Cyber-Immune & Self-Healing Platform** engineered around a closed-loop **MAPE-K (Monitor, Analyze, Plan, Execute, Knowledge)** control plane. Engineering teams attach a lightweight middleware SDK (`aegis-sdk-node` for Node.js/Express or `aegis-sdk-python` for Python/FastAPI/ASGI) to any existing HTTP service in three lines of code, enabling autonomous security defense, active deception, auto-scaling, self-healing, and performance/database health management across heterogeneous fleets.
+**AegisOS** is an application-agnostic, multi-service **Autonomous Cyber-Immune & Self-Healing Platform** engineered around a closed-loop **MAPE-K (Monitor, Analyze, Plan, Execute, Knowledge)** control plane. Engineering teams can either deploy **Zero-Code Edge Protection Mode** (`GATEWAY_INLINE_PROTECT=true`) in front of *any* HTTP backend language (Java, Rust, PHP, Ruby, .NET, monoliths) or attach a lightweight middleware SDK (`aegis-sdk-node` for Node.js/Express, `aegis-sdk-python` for Python ASGI/WSGI, or `aegis-sdk-go` for Go `net/http`) in three lines of code, enabling autonomous security defense, active deception, auto-scaling, self-healing, and performance/database health management across heterogeneous fleets.
 
 ---
 
@@ -10,14 +10,14 @@
 
 ```mermaid
 flowchart LR
-    Clients["External Clients / Load Balancers"] -->|HTTP/1.1, WS, SSE| GW["Streaming Edge Gateway (:8080)<br/>Anti-Spoofing IP Resolution + Pool Routing"]
-    GW -->|Upstream Keep-Alive Pool| SVC["Protected Backend Services (1..N)<br/>Express / FastAPI + Thin Aegis SDK"]
+    Clients["External Clients / Load Balancers"] -->|HTTP/1.1, WS, SSE| GW["Streaming Edge Gateway (:8080)<br/>Zero-Code Edge Mode · Host/Path Pools · Anti-Spoofing"]
+    GW -->|Upstream Keep-Alive Pool| SVC["Protected Backend Services (1..N)<br/>Node / Python ASGI+WSGI / Go / Any HTTP App"]
     SVC <-->|DB Instrumentation Hooks| AppDB[("Service Databases<br/>Postgres / MySQL / SQLite")]
     SVC -.->|Silent Proxy for Trapped Clients| HP["Dynamic OpenAPI Shadow Honeypot (:5000)<br/>Schema-Driven Canary Synthesis"]
 
-    SVC -->|Authenticated HTTPS/WS<br/>AEGIS_SDK_API_KEY| ENG["AegisOS Autonomous Engine (:9000)<br/>Monitor · Analyzer · Planner · Executor"]
+    SVC -->|Authenticated HTTPS/WS<br/>AEGIS_SDK_API_KEY| ENG["AegisOS Autonomous Engine (:9000)<br/>Canonicalizer · 36 OWASP Rules · Tokenizer · 22-Feature Pure ML"]
     HP -->|Authenticated Forensic Stream<br/>AEGIS_HONEYPOT_API_KEY| ENG
-    ENG <-->|SQLite WAL or PostgreSQL| DB[("Knowledge Store")]
+    ENG <-->|SQLite WAL or Pooled PostgreSQL| DB[("Knowledge Store")]
     ENG <-->|Optional Distributed State & Pub/Sub| Redis[("Redis")]
     ENG -->|Docker / K8s / HMAC Webhook / Passive| Infra["Orchestrator Drivers"]
     ENG -->|Authenticated Control API<br/>AEGIS_GATEWAY_CONTROL_TOKEN| GW
@@ -60,20 +60,20 @@ Every Engine and Gateway control endpoint enforces scoped authentication with co
 - Response `Vary` headers (e.g., `Accept-Encoding`, `Accept-Language`) are folded into cache keys.
 - Memory is bounded by both `maxEntryBytes` and total `maxMemoryBytes` with byte-accurate LRU eviction.
 
-### Streaming-Safe Body Inspection (> 64 KB & Multi-MB Uploads)
-- **Python ASGI SDK**: Reads downstream `receive()` chunks incrementally, copying only up to `max_inspect_bytes` (default 64 KB) into an inspection window while forwarding every chunk unmodified to the downstream FastAPI application (zero truncation on > 1 MB uploads).
-- **Node.js SDK**: Uses non-destructive stream peeking / `PassThrough` replay so requests larger than `maxInspectBytes` inspect the bounded head window and stream the complete raw payload cleanly to `express.json()`, multipart parsers, or custom stream consumers.
-- **Streaming Gateway**: Uses native Node `http.request` piping with keep-alive connection pooling (`http.Agent`), enforced `MAX_BODY_BYTES` (`413 Payload Too Large`), full `upgrade` proxying for WebSockets/SSE, and safe upstream retries exclusively for idempotent methods (`GET`, `HEAD`, `OPTIONS`) prior to sending response headers.
+### Streaming-Safe Body Inspection (128 KB Deep Inspection & Multi-MB Uploads)
+- **Python ASGI & WSGI SDKs**: Read downstream chunks incrementally, copying only up to `max_inspect_bytes` (default **128 KB / `131072`**, configurable up to 256 KB) into an inspection window while forwarding every chunk unmodified to FastAPI/Starlette/Flask/Django (zero truncation on > 1.5 MB uploads).
+- **Node.js & Go SDKs + Zero-Code Gateway**: Use non-destructive bounded stream peeking (`req.unshift` / `io.MultiReader`) so padded 100 KB+ attacks are always caught while multi-MB benign JSON and binary multipart uploads stream byte-for-byte intact.
+- **Streaming Gateway**: Uses native Node `http.request` piping with keep-alive connection pooling (`http.Agent`), per-service `host_match` & longest `path_prefix` routing pools, optional `GATEWAY_INLINE_PROTECT=true` Zero-Code Edge Mode, enforced `MAX_BODY_BYTES` (`413 Payload Too Large`), full `upgrade` proxying for WebSockets/SSE, and safe upstream retries exclusively for idempotent methods (`GET`, `HEAD`, `OPTIONS`) prior to sending response headers.
 
 ---
 
-## 6. Per-Service ML Baseline Learning & ReDoS-Safe Adaptive Immunity
+## 6. Per-Service Pure Unsupervised ML & ReDoS-Safe Adaptive Immunity
 
-### Application-Agnostic Vectorized ML (`IsolationForest`)
-- Every protected `service_name` operates independently with its own feature baseline and persisted `IsolationForest + StandardScaler` model.
-- New services initialize in `learning` mode, capturing real normal traffic feature vectors (route template depth/length, payload entropy, query/body sizes, structural token densities, header count, client cadence, error ratio).
-- Once `min_baseline_samples` is reached, the Engine trains and percentile-calibrates the service model off the event loop (`asyncio.to_thread`) and transitions to `active` (or `shadow`) scoring.
-- Telemetry batches invoke vectorized `score_batch()` (`pipeline.decision_function(X_batch)`) inside a worker thread, eliminating event-loop stalls under concurrent load.
+### Application-Agnostic 22-Feature Pure Unsupervised ML (`IsolationForest`)
+- Every protected `service_name` operates independently with its own feature baseline and persisted `IsolationForest + StandardScaler` model trained strictly on **22 purely statistical, structural, encoding, and behavioral features** (ZERO regexes, ZERO attack keywords, ZERO tokenizer scores — strictly isolated from Layer 1).
+- New services initialize in `learning` mode, capturing real normal traffic feature vectors (route template depth/length, unigram & bigram Shannon entropy, parameter value length variance, per-route payload size z-score, route/method surprisal, encoding layers decoded, obfuscation delta, client RPM & burst z-score, error ratio).
+- Once `min_baseline_samples` is reached, the Engine trains and percentile-calibrates the service model off the event loop (`asyncio.to_thread`) and compiles a bit-exact lock-free tree walker (`_CompiledIsolationForest`, with optional `onnxruntime` acceleration) before transitioning to `active` (or `shadow`) scoring.
+- Telemetry batches combine vectorized Cython batch scoring + DB persistence in a single off-loop thread hop, eliminating event-loop stalls under concurrent load.
 
 ### ReDoS-Safe Adaptive Immunity with Governance
 - Candidate rules extracted from Shadow Honeypot captures pass three mandatory gates:

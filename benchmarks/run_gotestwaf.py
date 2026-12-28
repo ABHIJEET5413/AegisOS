@@ -64,7 +64,7 @@ def _extract_gotestwaf_markdown(raw_stdout: str, report_json_path: Path | None) 
     lines: List[str] = [
         "## 5. External Open-Source WAF Benchmark (`wallarm/gotestwaf` — Unmodified Live Output)",
         "",
-        "> Executed live against **AegisOS v3.1** (Streaming Gateway → `aegis-sdk-node` → Authenticated Engine with `AEGIS_DEFAULT_RULE_ACTION=block` so every malicious and false-positive probe is scored strictly per-payload with zero IP-level banning).",
+        "> Executed live against **AegisOS v4.0** (Streaming Gateway → `aegis-sdk-node` → Authenticated Engine with `AEGIS_DEFAULT_RULE_ACTION=block` so every malicious and false-positive probe is scored strictly per-payload with zero IP-level banning).",
         "",
     ]
 
@@ -244,7 +244,7 @@ app.listen(Number(process.env.TARGET_PORT), '0.0.0.0', () => {
                 f"{mount_reports}:/app/reports",
                 "wallarm/gotestwaf:latest",
                 f"--url=http://host.docker.internal:{gw_port}",
-                "--wafName=AegisOS-v3.1",
+                "--wafName=AegisOS-v4.0",
                 "--noEmailReport",
                 "--reportFormat=json",
                 "--reportName=gotestwaf-report",

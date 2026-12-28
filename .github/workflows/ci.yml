@@ -139,11 +139,12 @@ jobs:
           TEST_POSTGRES_URL: postgresql://aegis:aegis_ci_password@127.0.0.1:5432/aegis_ha
           TEST_REDIS_URL: redis://127.0.0.1:6379/0
         run: |
-          set -o pipefail
-          pytest tests/test_live_ha_stack.py -v --tb=short 2>&1 | tee /tmp/ha_pytest.log
-          rc=${PIPESTATUS[0]}
+          set +e
+          pytest tests/test_live_ha_stack.py -v --tb=short > /tmp/ha_pytest.log 2>&1
+          rc=$?
+          cat /tmp/ha_pytest.log
           if [ "$rc" -ne 0 ]; then
-            summary=$(tail -n 35 /tmp/ha_pytest.log | tr '\n' ' ' | sed 's/  */ /g')
+            summary=$(tail -n 40 /tmp/ha_pytest.log | tr '\n' ' ' | sed 's/  */ /g')
             echo "::error title=Live HA Failure::${summary}"
             exit "$rc"
           fi

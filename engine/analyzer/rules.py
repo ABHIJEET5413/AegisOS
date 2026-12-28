@@ -551,6 +551,38 @@ class HeuristicRuleEngine:
         self._compiled_active_dynamic = active_list
         self._compiled_shadow_dynamic = shadow_list
 
+    def upsert_dynamic_rule(self, rule: Dict[str, Any]) -> bool:
+        """Immediately compiles and activates a single dynamic rule (e.g. from Redis RULE_SYNC)."""
+        if not rule or not rule.get("id") or not rule.get("pattern"):
+            return False
+        if rule.get("source") == "builtin":
+            return False
+        status = str(rule.get("status") or "active")
+        active = bool(rule.get("active", True))
+        rid = str(rule["id"])
+        # Remove any existing compiled entry for this ID
+        self._compiled_active_dynamic = [r for r in self._compiled_active_dynamic if str(r.get("id")) != rid]
+        self._compiled_shadow_dynamic = [r for r in self._compiled_shadow_dynamic if str(r.get("id")) != rid]
+        if not active or status not in ("active", "shadow"):
+            return True
+        safe, _ = is_redos_safe(str(rule["pattern"]))
+        if not safe:
+            return False
+        try:
+            entry = {
+                **rule,
+                "service_name": str(rule.get("service_name") or "*"),
+                "literal_hint": (rule.get("literal_hint") or extract_literal_hint(str(rule["pattern"]))).lower(),
+                "regex": re.compile(str(rule["pattern"]), re.IGNORECASE),
+            }
+            if status == "shadow":
+                self._compiled_shadow_dynamic.append(entry)
+            else:
+                self._compiled_active_dynamic.append(entry)
+            return True
+        except re.error:
+            return False
+
     def get_builtin_rule_defs(self) -> List[Dict[str, Any]]:
         return [dict(r) for r in BUILTIN_RULES]
 

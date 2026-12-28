@@ -138,7 +138,15 @@ jobs:
         env:
           TEST_POSTGRES_URL: postgresql://aegis:aegis_ci_password@127.0.0.1:5432/aegis_ha
           TEST_REDIS_URL: redis://127.0.0.1:6379/0
-        run: pytest tests/test_live_ha_stack.py -v
+        run: |
+          set -o pipefail
+          pytest tests/test_live_ha_stack.py -v --tb=short 2>&1 | tee /tmp/ha_pytest.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            summary=$(tail -n 35 /tmp/ha_pytest.log | tr '\n' ' ' | sed 's/  */ /g')
+            echo "::error title=Live HA Failure::${summary}"
+            exit "$rc"
+          fi
 
   go-sdk:
     name: Go net/http SDK Tests & Race Detector

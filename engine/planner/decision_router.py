@@ -89,6 +89,7 @@ class DecisionPlanner:
         self._verdict_cache: OrderedDict[Tuple[str, str, str, str, str], Tuple[float, InspectResponse]] = OrderedDict()
         self._verdict_cache_ttl_sec: float = 3.0
         self._verdict_cache_max_entries: int = 4096
+        self._rules_epoch: int = 0
 
         # Per-service runtime policy & scaling state
         self.emergency_cache_enabled: Dict[str, bool] = defaultdict(bool)
@@ -110,16 +111,20 @@ class DecisionPlanner:
                 self.knowledge.upsert_rule(builtin)
         self.refresh_rules_sync()
 
+    def _invalidate_verdict_cache(self) -> None:
+        self._rules_epoch = getattr(self, "_rules_epoch", 0) + 1
+        if hasattr(self, "_verdict_cache"):
+            self._verdict_cache.clear()
+
     def refresh_rules_sync(self) -> None:
         all_rules = self.knowledge.list_rules(active_only=True)
         self.rule_engine.sync_dynamic_rules(all_rules)
-        if hasattr(self, "_verdict_cache"):
-            self._verdict_cache.clear()
+        self._invalidate_verdict_cache()
 
     async def refresh_rules(self) -> None:
         all_rules = await asyncio.to_thread(self.knowledge.list_rules, True)
         self.rule_engine.sync_dynamic_rules(all_rules)
-        self._verdict_cache.clear()
+        self._invalidate_verdict_cache()
 
     def _verdict_cache_key(self, svc_name: str, req: InspectRequest) -> Tuple[str, str, str, str, str]:
         payload_hash = hashlib.sha256(
@@ -179,8 +184,12 @@ class DecisionPlanner:
                     m.pop(ip, None)
             else:
                 self._trapped_cache.get(svc, {}).pop(ip, None)
+            self._invalidate_verdict_cache()
             await self.sdk_hub.broadcast({"type": "UNTRAP_CLIENT", "client_ip": ip}, service_name=svc)
         elif etype == "RULE_SYNC":
+            if isinstance(payload.get("rule"), dict):
+                self.rule_engine.upsert_dynamic_rule(payload["rule"])
+                self._invalidate_verdict_cache()
             await self.refresh_rules()
             if payload.get("rule"):
                 await self.sdk_hub.broadcast(
@@ -344,6 +353,7 @@ class DecisionPlanner:
                 )
 
         # 3. Short-TTL burst verdict cache (bypassed on auth paths or behavioral anomalies)
+        epoch_before = self._rules_epoch
         cacheable = (not is_auth_path) and (client_rpm < 30.0) and (client_err_ratio < 0.25)
         cache_key: Optional[Tuple[str, str, str, str, str]] = None
         if cacheable:
@@ -521,7 +531,7 @@ class DecisionPlanner:
             reason="Clean traffic",
             honeypot_url=self.config.honeypot_url,
         )
-        if cache_key is not None:
+        if cache_key is not None and self._rules_epoch == epoch_before:
             self._put_cached_verdict(cache_key, verdict)
         return verdict
 

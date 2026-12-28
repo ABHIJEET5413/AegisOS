@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import time
+import uuid
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 logger = logging.getLogger("aegis.redis")
@@ -23,7 +24,10 @@ class RedisStateBus:
     def __init__(self, redis_url: str = "", key_prefix: str = "aegis") -> None:
         self.redis_url = (redis_url or "").strip()
         self.prefix = key_prefix.strip(":") or "aegis"
+        self._instance_id: str = uuid.uuid4().hex[:10]
+        self._rl_seq: int = 0
         self._client: Any = None
+        self._sub_client: Any = None
         self._pubsub_task: Optional[asyncio.Task[Any]] = None
         self._circuit_open_until: float = 0.0
         self._consecutive_errors: int = 0
@@ -126,10 +130,12 @@ class RedisStateBus:
         now_ms = int(time.time() * 1000)
         window_ms = int(window_sec * 1000)
         try:
+            self._rl_seq += 1
+            member = f"{now_ms}:{self._instance_id}:{self._rl_seq}"
             pipe = client.pipeline()
             pipe.zremrangebyscore(key, 0, now_ms - window_ms)
             pipe.zcard(key)
-            pipe.zadd(key, {f"{now_ms}:{id(pipe)}": now_ms})
+            pipe.zadd(key, {member: now_ms})
             pipe.pexpire(key, window_ms + 1000)
             results = await pipe.execute()
             current_count = int(results[1])
@@ -153,18 +159,32 @@ class RedisStateBus:
     async def start_subscriber(self, on_message: Callable[[Dict[str, Any]], Awaitable[None]]) -> None:
         if not self.redis_url:
             return
+        ready_evt = asyncio.Event()
 
         async def _loop() -> None:
+            import redis.asyncio as aioredis
+
             while True:
-                client = await self._ensure_client()
-                if client is None:
-                    await asyncio.sleep(3.0)
-                    continue
+                sub_client: Any = None
+                pubsub: Any = None
                 try:
-                    pubsub = client.pubsub()
+                    # Dedicated Pub/Sub connection with socket_timeout=None so idle channels NEVER
+                    # trigger socket timeouts or falsely trip the main command circuit breaker.
+                    sub_client = aioredis.from_url(
+                        self.redis_url,
+                        encoding="utf-8",
+                        decode_responses=True,
+                        socket_connect_timeout=2.0,
+                        socket_timeout=None,
+                        socket_keepalive=True,
+                    )
+                    self._sub_client = sub_client
+                    pubsub = sub_client.pubsub()
                     await pubsub.subscribe(self._k("events"))
-                    async for item in pubsub.listen():
-                        if item.get("type") == "message":
+                    ready_evt.set()
+                    while True:
+                        item = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
+                        if item and item.get("type") == "message":
                             try:
                                 data = json.loads(item["data"])
                                 await on_message(data)
@@ -173,14 +193,42 @@ class RedisStateBus:
                 except asyncio.CancelledError:
                     break
                 except Exception as exc:
-                    self._record_failure(exc)
-                    await asyncio.sleep(3.0)
+                    logger.warning("Redis Pub/Sub subscriber reconnecting: %s", exc)
+                    ready_evt.set()
+                    await asyncio.sleep(1.5)
+                finally:
+                    if pubsub is not None:
+                        try:
+                            await pubsub.aclose()
+                        except Exception:
+                            pass
+                    if sub_client is not None:
+                        try:
+                            await sub_client.aclose()
+                        except Exception:
+                            pass
+                    self._sub_client = None
 
         self._pubsub_task = asyncio.create_task(_loop())
+        try:
+            await asyncio.wait_for(ready_evt.wait(), timeout=2.5)
+        except asyncio.TimeoutError:
+            pass
 
     async def close(self) -> None:
         if self._pubsub_task:
             self._pubsub_task.cancel()
+            try:
+                await self._pubsub_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._pubsub_task = None
+        if self._sub_client is not None:
+            try:
+                await self._sub_client.aclose()
+            except Exception:
+                pass
+            self._sub_client = None
         if self._client is not None:
             try:
                 await self._client.aclose()

@@ -13,4 +13,4 @@
 - [ ] Any new or modified regex passes `is_redos_safe()` with 0% false positives on the hard benign corpus
 - [ ] Pure ML (`engine/analyzer/ml_detector.py`) remains 100% signature-free (zero regex/keyword/tokenizer leakage)
 - [ ] Dashboard (`npm run build`) and Website (`cd website && npm run build`) compile with zero errors/warnings
-- [ ] Zero `TODO`, `FIXME`, `NotImplementedError`, or demo scaffolding introduced
+- [ ] Zero unfinished code stubs, placeholders, or demo scaffolding introduced

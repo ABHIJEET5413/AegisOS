@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from typing import Any, Dict, Optional
 
 
@@ -15,6 +16,8 @@ class RedisStateAdapter:
         self.redis_url = (redis_url or "").strip()
         self.service_name = service_name
         self.prefix = key_prefix
+        self._instance_id = uuid.uuid4().hex[:10]
+        self._rl_seq = 0
         self._client: Any = None
         self.connected = False
         self._circuit_open_until = 0.0
@@ -47,10 +50,12 @@ class RedisStateAdapter:
         now_ms = int(time.time() * 1000)
         window_ms = int(max(1.0, window_sec) * 1000)
         try:
+            self._rl_seq += 1
+            member = f"{now_ms}:{self._instance_id}:{self._rl_seq}"
             pipe = client.pipeline()
             pipe.zremrangebyscore(key, 0, now_ms - window_ms)
             pipe.zcard(key)
-            pipe.zadd(key, {f"{now_ms}:{id(pipe)}": now_ms})
+            pipe.zadd(key, {member: now_ms})
             pipe.pexpire(key, window_ms + 1000)
             res = await pipe.execute()
             return int(res[1]) < limit

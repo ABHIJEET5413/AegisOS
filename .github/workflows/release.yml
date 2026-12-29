@@ -47,10 +47,17 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - id: lower
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          IMG_NAME: ${{ matrix.name }}
+        run: |
+          OWNER_LOWER="${REPO_OWNER,,}"
+          echo "image=ghcr.io/${OWNER_LOWER}/aegis-${IMG_NAME}" >> "$GITHUB_OUTPUT"
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository_owner }}/aegis-${{ matrix.name }}
+          images: ${{ steps.lower.outputs.image }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -68,21 +75,20 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
       - name: Sign container image digest keyless with Cosign
         env:
-          IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/aegis-${{ matrix.name }}
+          IMAGE_LOWER: ${{ steps.lower.outputs.image }}
           DIGEST: ${{ steps.push.outputs.digest }}
         run: |
-          IMAGE_LOWER="${IMAGE_NAME,,}"
           cosign sign --yes "${IMAGE_LOWER}@${DIGEST}"
       - name: Attest container image build provenance
-        uses: actions/attest-build-provenance@v1
+        uses: actions/attest-build-provenance@v2
         with:
-          subject-name: ghcr.io/${{ github.repository_owner }}/aegis-${{ matrix.name }}
+          subject-name: ${{ steps.lower.outputs.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
       - name: Generate SPDX SBOM for published image
-        uses: anchore/sbom-action@v0.17.9
+        uses: anchore/sbom-action@v0
         with:
-          image: ghcr.io/${{ github.repository_owner }}/aegis-${{ matrix.name }}@${{ steps.push.outputs.digest }}
+          image: ${{ steps.lower.outputs.image }}@${{ steps.push.outputs.digest }}
           format: spdx-json
           output-file: sbom-aegis-${{ matrix.name }}.spdx.json
       - uses: actions/upload-artifact@v4
@@ -111,7 +117,7 @@ jobs:
           helm push "$CHART_TGZ" "oci://ghcr.io/${OWNER_LOWER}/charts"
           echo "chart_tgz=${CHART_TGZ}" >> "$GITHUB_OUTPUT"
       - name: Attest Helm chart archive provenance
-        uses: actions/attest-build-provenance@v1
+        uses: actions/attest-build-provenance@v2
         with:
           subject-path: ${{ steps.helm.outputs.chart_tgz }}
       - uses: actions/upload-artifact@v4
@@ -126,13 +132,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Generate SPDX SBOM for AegisOS source tree
-        uses: anchore/sbom-action@v0.17.9
+        uses: anchore/sbom-action@v0
         with:
           path: .
           format: spdx-json
           output-file: aegis-os-source.spdx.json
       - name: Attest source SBOM provenance
-        uses: actions/attest-build-provenance@v1
+        uses: actions/attest-build-provenance@v2
         with:
           subject-path: aegis-os-source.spdx.json
       - uses: actions/upload-artifact@v4
@@ -208,7 +214,7 @@ jobs:
           python -m build --outdir dist-pypi sdk/python
           python -m build --outdir dist-pypi .
       - name: Attest Python wheel & sdist provenance
-        uses: actions/attest-build-provenance@v1
+        uses: actions/attest-build-provenance@v2
         with:
           subject-path: "dist-pypi/*"
       - uses: pypa/gh-action-pypi-publish@release/v1
@@ -237,6 +243,6 @@ jobs:
           cd sdk/java
           mvn -B -DskipTests deploy -DaltDeploymentRepository=github::https://maven.pkg.github.com/${{ github.repository }}
       - name: Attest Java SDK JAR provenance
-        uses: actions/attest-build-provenance@v1
+        uses: actions/attest-build-provenance@v2
         with:
           subject-path: "sdk/java/target/*.jar"

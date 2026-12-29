@@ -104,12 +104,12 @@ def test_tinygo_wasm_live_envoy_container_e2e() -> None:
             "sh",
             "-c",
             "cp -r /work/deploy/wasm /tmp/wasm && cd /tmp/wasm && "
-            "tinygo build -scheduler=none -target=wasi -opt=z -no-debug -o /out/aegis_filter.wasm .",
+            "tinygo build -scheduler=none -target=wasi -opt=z -no-debug -o /out/aegis_filter.wasm . && "
+            "chmod 0644 /out/aegis_filter.wasm",
         ]
         res = subprocess.run(build_cmd, capture_output=True, text=True, timeout=180)
         assert res.returncode == 0, f"TinyGo build failed:\n{res.stdout}\n{res.stderr}"
         assert wasm_out.exists(), "aegis_filter.wasm was not produced"
-        os.chmod(wasm_out, 0o644)
         size_bytes = wasm_out.stat().st_size
         print(f"\n[envoy-wasm-e2e] TinyGo aegis_filter.wasm size = {size_bytes:,} bytes ({size_bytes / 1024:.1f} KB)")
         assert 50_000 < size_bytes < 450_000, f"Expected TinyGo WASM < 450 KB, got {size_bytes} bytes"

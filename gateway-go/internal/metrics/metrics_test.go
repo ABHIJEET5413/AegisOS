@@ -11,6 +11,13 @@ func TestMetricsCollectorPrometheusExposition(t *testing.T) {
 	c.IncRequest("billing", "CACHED", 200)
 	c.IncRequest("orders", "RATE_LIMITED", 400)
 	c.IncCRSBlock()
+	c.IncCRSBlockAtPL(2)
+	c.IncCRSPLEscalation()
+	c.IncJA4Fingerprinted()
+	c.IncJA4Block()
+	c.IncInprocMLAnomaly()
+	c.IncInprocOpenAPI()
+	c.IncInprocBOLA()
 	c.IncLocalFallback()
 	c.IncFailClosed()
 	c.IncUpstreamError()
@@ -22,7 +29,14 @@ func TestMetricsCollectorPrometheusExposition(t *testing.T) {
 		`aegis_gateway_decisions_total{service="billing",decision="CACHED"} 1`,
 		`aegis_gateway_cache_hits_total 1`,
 		`aegis_gateway_rate_limited_total 1`,
-		`aegis_gateway_crs_blocks_total 1`,
+		`aegis_gateway_crs_blocks_total{paranoia_level="1"} 1`,
+		`aegis_gateway_crs_blocks_total{paranoia_level="2"} 1`,
+		`aegis_gateway_crs_pl_escalations_total 1`,
+		`aegis_gateway_ja4_fingerprinted_total 1`,
+		`aegis_gateway_ja4_blocks_total 1`,
+		`aegis_gateway_inprocess_ml_anomalies_total 1`,
+		`aegis_gateway_inprocess_openapi_violations_total 1`,
+		`aegis_gateway_inprocess_bola_alerts_total 1`,
 		`aegis_gateway_local_fallback_blocks_total 1`,
 		`aegis_gateway_fail_closed_total 1`,
 		`aegis_gateway_upstream_errors_total 1`,

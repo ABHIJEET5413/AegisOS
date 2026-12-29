@@ -26,7 +26,7 @@ import (
 	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/rules"
 )
 
-// TrafficEvent mirrors Engine `/api/v1/telemetry` event schema.
+// TrafficEvent mirrors Engine `/api/v1/telemetry` event schema (v7.0 includes PL & JA4/JA4H).
 type TrafficEvent struct {
 	ClientIP      string  `json:"client_ip"`
 	SessionID     string  `json:"session_id"`
@@ -45,6 +45,9 @@ type TrafficEvent struct {
 	RuleID        string  `json:"rule_id,omitempty"`
 	ThreatScore   float64 `json:"threat_score"`
 	MLScore       float64 `json:"ml_score"`
+	ParanoiaLevel int     `json:"paranoia_level,omitempty"`
+	JA4           string  `json:"ja4,omitempty"`
+	JA4H          string  `json:"ja4h,omitempty"`
 	ReplicaID     string  `json:"replica_id"`
 	ServiceName   string  `json:"service_name"`
 	Timestamp     float64 `json:"timestamp"`
@@ -62,6 +65,10 @@ type Client struct {
 	rateLimiter   *ratelimit.RateLimiter
 	httpClient    *http.Client
 	tlsConfig     *tls.Config
+
+	cbMu         sync.RWMutex
+	onMLSnapshot func(raw []byte)
+	onSchemaSync func(mode string, specRaw []byte)
 
 	connected atomic.Bool
 	startTime time.Time
@@ -109,6 +116,14 @@ func New(
 }
 
 func (c *Client) Connected() bool { return c.connected.Load() }
+
+// SetLayer2Handlers registers callbacks invoked when Engine pushes or serves ML snapshots & OpenAPI specs.
+func (c *Client) SetLayer2Handlers(onML func(raw []byte), onSchema func(mode string, specRaw []byte)) {
+	c.cbMu.Lock()
+	c.onMLSnapshot = onML
+	c.onSchemaSync = onSchema
+	c.cbMu.Unlock()
+}
 
 func (c *Client) Enqueue(ev TrafficEvent) {
 	c.mu.Lock()
@@ -217,6 +232,75 @@ func (c *Client) pullPolicyHTTP(ctx context.Context) {
 		return
 	}
 	c.applyPolicyJSON(raw)
+	c.pullLayer2SnapshotsHTTP(ctx)
+}
+
+func (c *Client) pullLayer2SnapshotsHTTP(ctx context.Context) {
+	c.cbMu.RLock()
+	mlFn := c.onMLSnapshot
+	schFn := c.onSchemaSync
+	c.cbMu.RUnlock()
+
+	if mlFn != nil {
+		reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		req, err := http.NewRequestWithContext(
+			reqCtx,
+			http.MethodGet,
+			c.engineURL+"/api/v1/ml/"+url.PathEscape(c.serviceName)+"/snapshot",
+			nil,
+		)
+		if err == nil {
+			if c.apiKey != "" {
+				req.Header.Set("X-Aegis-SDK-Key", c.apiKey)
+			}
+			if resp, err := c.httpClient.Do(req); err == nil {
+				if resp.StatusCode == http.StatusOK {
+					if body, rErr := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024)); rErr == nil {
+						var env struct {
+							Available bool            `json:"available"`
+							Snapshot  json.RawMessage `json:"snapshot"`
+						}
+						if json.Unmarshal(body, &env) == nil && env.Available && len(env.Snapshot) > 2 {
+							mlFn(env.Snapshot)
+						}
+					}
+				}
+				resp.Body.Close()
+			}
+		}
+		cancel()
+	}
+
+	if schFn != nil {
+		reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		req, err := http.NewRequestWithContext(
+			reqCtx,
+			http.MethodGet,
+			c.engineURL+"/api/v1/schemas/"+url.PathEscape(c.serviceName)+"/spec",
+			nil,
+		)
+		if err == nil {
+			if c.apiKey != "" {
+				req.Header.Set("X-Aegis-SDK-Key", c.apiKey)
+			}
+			if resp, err := c.httpClient.Do(req); err == nil {
+				if resp.StatusCode == http.StatusOK {
+					if body, rErr := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024)); rErr == nil {
+						var env struct {
+							Available bool            `json:"available"`
+							Mode      string          `json:"mode"`
+							Spec      json.RawMessage `json:"spec"`
+						}
+						if json.Unmarshal(body, &env) == nil && env.Available && len(env.Spec) > 2 {
+							schFn(env.Mode, env.Spec)
+						}
+					}
+				}
+				resp.Body.Close()
+			}
+		}
+		cancel()
+	}
 }
 
 func (c *Client) applyPolicyJSON(raw []byte) {
@@ -250,11 +334,32 @@ func (c *Client) applyControlMessage(raw []byte) {
 		CachePolicy *cache.CachePolicy `json:"cache_policy"`
 		Limit       int                `json:"limit"`
 		WindowSec   float64            `json:"window_sec"`
+		Snapshot    json.RawMessage    `json:"snapshot"`
+		Mode        string             `json:"mode"`
+		Spec        json.RawMessage    `json:"spec"`
 	}
 	if err := json.Unmarshal(raw, &msg); err != nil {
 		return
 	}
 	switch msg.Type {
+	case "ML_MODEL_SYNC":
+		if len(msg.Snapshot) > 2 {
+			c.cbMu.RLock()
+			fn := c.onMLSnapshot
+			c.cbMu.RUnlock()
+			if fn != nil {
+				fn(msg.Snapshot)
+			}
+		}
+	case "SCHEMA_SYNC":
+		if len(msg.Spec) > 2 {
+			c.cbMu.RLock()
+			fn := c.onSchemaSync
+			c.cbMu.RUnlock()
+			if fn != nil {
+				fn(msg.Mode, msg.Spec)
+			}
+		}
 	case "POLICY_SYNC":
 		if len(msg.Policy) > 0 {
 			c.applyPolicyJSON(msg.Policy)

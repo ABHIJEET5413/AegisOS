@@ -4,21 +4,38 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>io.aegisos</groupId>
+    <!-- Sonatype Maven Central ($0 OSS) coordinates verified via GitHub namespace io.github.abhijeet5413 -->
+    <groupId>io.github.abhijeet5413</groupId>
     <artifactId>aegis-sdk-java</artifactId>
-    <version>6.0.0</version>
+    <version>7.0.0</version>
     <packaging>jar</packaging>
 
-    <name>AegisOS Java / Spring Boot SDK</name>
-    <description>Zero-bloat Jakarta Servlet &amp; Spring Boot 3 middleware for AegisOS Autonomous Cyber-Immune &amp; Self-Healing Platform</description>
+    <name>AegisOS Java / Spring Boot SDK &amp; RASP Agent</name>
+    <description>Zero-bloat Jakarta Servlet, Spring Boot 3 Auto-Configuration &amp; Zero-Code -javaagent SQL AST RASP SDK for AegisOS Autonomous Cyber-Immune &amp; Self-Healing Platform</description>
     <url>https://github.com/ABHIJEET5413/AegisOS</url>
 
     <licenses>
         <license>
             <name>MIT License</name>
             <url>https://opensource.org/licenses/MIT</url>
+            <distribution>repo</distribution>
         </license>
     </licenses>
+
+    <developers>
+        <developer>
+            <id>abhijeet5413</id>
+            <name>Abhijeet Singh Thakur</name>
+            <url>https://github.com/ABHIJEET5413</url>
+        </developer>
+    </developers>
+
+    <scm>
+        <connection>scm:git:git://github.com/ABHIJEET5413/AegisOS.git</connection>
+        <developerConnection>scm:git:ssh://github.com:ABHIJEET5413/AegisOS.git</developerConnection>
+        <url>https://github.com/ABHIJEET5413/AegisOS</url>
+        <tag>v7.0.0</tag>
+    </scm>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -71,6 +88,87 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.2.5</version>
             </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <version>3.4.2</version>
+                <configuration>
+                    <archive>
+                        <manifestEntries>
+                            <Premain-Class>io.aegisos.sdk.AegisRaspAgent</Premain-Class>
+                            <Agent-Class>io.aegisos.sdk.AegisRaspAgent</Agent-Class>
+                            <Can-Redefine-Classes>false</Can-Redefine-Classes>
+                            <Can-Retransform-Classes>false</Can-Retransform-Classes>
+                            <Implementation-Title>${project.name}</Implementation-Title>
+                            <Implementation-Version>${project.version}</Implementation-Version>
+                        </manifestEntries>
+                    </archive>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-source-plugin</artifactId>
+                <version>3.3.1</version>
+                <executions>
+                    <execution>
+                        <id>attach-sources</id>
+                        <goals>
+                            <goal>jar-no-fork</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-javadoc-plugin</artifactId>
+                <version>3.7.0</version>
+                <configuration>
+                    <doclint>none</doclint>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>attach-javadocs</id>
+                        <goals>
+                            <goal>jar</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <!-- Opt-in Sonatype Central Portal release profile (requires GPG + Central token) -->
+        <profile>
+            <id>release</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-gpg-plugin</artifactId>
+                        <version>3.2.4</version>
+                        <executions>
+                            <execution>
+                                <id>sign-artifacts</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>sign</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.sonatype.central</groupId>
+                        <artifactId>central-publishing-maven-plugin</artifactId>
+                        <version>0.5.0</version>
+                        <extensions>true</extensions>
+                        <configuration>
+                            <publishingServerId>central</publishingServerId>
+                            <autoPublish>true</autoPublish>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

@@ -204,8 +204,12 @@ def test_scoped_auth_jwt_governance_and_db_health():
                 headers=sdk_hdrs,
             )
             assert t_res.status_code == 200
-            time.sleep(0.8)  # allow off-loop background auto-train to complete
-            ml_st = client.get("/api/v1/ml/payments-api/status", headers=admin_hdrs).json()
+            ml_st = {}
+            for _ in range(25):
+                time.sleep(0.2)
+                ml_st = client.get("/api/v1/ml/payments-api/status", headers=admin_hdrs).json()
+                if ml_st.get("loaded"):
+                    break
             assert ml_st["loaded"] is True
             assert ml_st["mode"] == "active"
             assert ml_st["training_samples"] >= 30

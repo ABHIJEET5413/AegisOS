@@ -20,7 +20,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -390,7 +392,7 @@ func TestGatewayGoEmbeddedCorazaMethodEnforcementFailModeAndHTTP3(t *testing.T) 
 		},
 	}
 
-	// Control /health reports version 6.0.0, crs_enabled=true, http3_enabled=true
+	// Control /health reports version 7.0.0, crs_enabled=true, http3_enabled=true
 	hResp, err := http.Get("http://" + cAddr + "/health")
 	if err != nil {
 		t.Fatalf("health req: %v", err)
@@ -398,7 +400,7 @@ func TestGatewayGoEmbeddedCorazaMethodEnforcementFailModeAndHTTP3(t *testing.T) 
 	var healthJSON map[string]any
 	_ = json.NewDecoder(hResp.Body).Decode(&healthJSON)
 	hResp.Body.Close()
-	if healthJSON["crs_enabled"] != true || healthJSON["http3_enabled"] != true || healthJSON["version"] != "6.0.0" {
+	if healthJSON["crs_enabled"] != true || healthJSON["http3_enabled"] != true || healthJSON["version"] != "7.0.0" {
 		t.Fatalf("unexpected health metadata: %+v", healthJSON)
 	}
 
@@ -523,6 +525,148 @@ func TestGatewayGoEmbeddedCorazaMethodEnforcementFailModeAndHTTP3(t *testing.T) 
 	rClosed.Body.Close()
 	if rClosed.StatusCode != http.StatusServiceUnavailable || rClosed.Header.Get("X-Aegis-Decision") != "FAIL_CLOSED" {
 		t.Fatalf("failMode=closed MUST return 503 FAIL_CLOSED on Engine timeout, got %d", rClosed.StatusCode)
+	}
+}
+
+func TestV7InProcessLayer2AdaptivePLAndJA4(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/missing") {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"not found"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer upstream.Close()
+
+	// Load real compiled Python IsolationForest snapshot from parity_fixture.json
+	rawFix, err := os.ReadFile(filepath.Join("..", "ml", "testdata", "parity_fixture.json"))
+	if err != nil {
+		t.Fatalf("read ml parity fixture: %v", err)
+	}
+	var fix struct {
+		Snapshot json.RawMessage `json:"snapshot"`
+	}
+	if err := json.Unmarshal(rawFix, &fix); err != nil {
+		t.Fatalf("parse ml parity fixture: %v", err)
+	}
+
+	var inspectCalls atomic.Int32
+	mockEngine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v1/sdk/policy"):
+			_, _ = io.WriteString(w, `{"service_name":"default","rules":[],"trapped_clients":[]}`)
+		case strings.HasSuffix(r.URL.Path, "/snapshot"):
+			_, _ = w.Write([]byte(`{"available":true,"service_name":"default","snapshot":` + string(fix.Snapshot) + `}`))
+		case strings.HasSuffix(r.URL.Path, "/spec"):
+			_, _ = io.WriteString(w, `{"available":true,"service_name":"default","mode":"enforce","spec":{"openapi":"3.0.3","paths":{"/api/v1/users":{"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["email"],"additionalProperties":false,"properties":{"email":{"type":"string"}}}}}}}},"/api/v1/orders/{id}":{"get":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer"}}]}}}}}`)
+		case r.URL.Path == "/api/v1/inspect":
+			inspectCalls.Add(1)
+			_, _ = io.WriteString(w, `{"decision":"ALLOW","threat_score":0.05}`)
+		default:
+			_, _ = io.WriteString(w, `{"ingested":1}`)
+		}
+	}))
+	defer mockEngine.Close()
+
+	gw, err := proxy.New(config.Config{
+		Environment:            "development",
+		ProxyHost:              "127.0.0.1",
+		ProxyPort:              0,
+		ControlHost:            "127.0.0.1",
+		ControlPort:            0,
+		ControlToken:           "v7-ctrl-tok",
+		EngineURL:              mockEngine.URL,
+		SDKAPIKey:              "v7-sdk-key",
+		InlineProtect:          true,
+		CRSEnabled:             true,
+		CRSParanoiaLevel:    1,
+		CRSAdaptivePL:       true,
+		CRSEscalationTTL:    120 * time.Second,
+		CRSAnomalyThreshold: 5,
+		CRSAction:           "block",
+		InProcessLayer2:     true,
+		BOLAEnabled:         true,
+		BOLAAction:             "block",
+		TrustedProxies:         []string{"127.0.0.1/32"},
+		DefaultRateLimitRPM:    100000,
+		InitialUpstreams:       []string{upstream.URL},
+	})
+	if err != nil {
+		t.Fatalf("new v7 gw: %v", err)
+	}
+	pAddr, cAddr, err := gw.Start()
+	if err != nil {
+		t.Fatalf("start v7 gw: %v", err)
+	}
+	defer func() { _ = gw.Stop(context.Background()) }()
+
+	// Poll /health until background pullPolicyHTTP + pullLayer2SnapshotsHTTP loads ML & OpenAPI
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		hr, hErr := http.Get("http://" + cAddr + "/health")
+		if hErr == nil {
+			var hd map[string]any
+			_ = json.NewDecoder(hr.Body).Decode(&hd)
+			hr.Body.Close()
+			if hd["in_process_layer2_enabled"] == true {
+				time.Sleep(150 * time.Millisecond)
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// 1. Valid OpenAPI POST passes with 200 OK
+	reqValid, _ := http.NewRequest(http.MethodPost, "http://"+pAddr+"/api/v1/users", strings.NewReader(`{"email":"ada@example.com"}`))
+	reqValid.Header.Set("Content-Type", "application/json")
+	reqValid.Header.Set("X-Forwarded-For", "198.51.100.10")
+	rValid, err := http.DefaultClient.Do(reqValid)
+	if err != nil {
+		t.Fatalf("valid post: %v", err)
+	}
+	rValid.Body.Close()
+	if rValid.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on valid OpenAPI POST, got %d", rValid.StatusCode)
+	}
+
+	// 2. Mass-assignment POST blocked IN-PROCESS in Go OpenAPI validator (403, X-Aegis-WAF: openapi-go)
+	reqMass, _ := http.NewRequest(http.MethodPost, "http://"+pAddr+"/api/v1/users", strings.NewReader(`{"email":"eve@example.com","is_admin":true}`))
+	reqMass.Header.Set("Content-Type", "application/json")
+	reqMass.Header.Set("X-Forwarded-For", "198.51.100.11")
+	rMass, err := http.DefaultClient.Do(reqMass)
+	if err != nil {
+		t.Fatalf("mass assign post: %v", err)
+	}
+	rMass.Body.Close()
+	if rMass.StatusCode != http.StatusForbidden || rMass.Header.Get("X-Aegis-Layer2") != "go-openapi" {
+		t.Fatalf("expected in-process Go OpenAPI 403 block, got status=%d layer2=%q", rMass.StatusCode, rMass.Header.Get("X-Aegis-Layer2"))
+	}
+
+	// 3. BOLA sequential object-ID enumeration (101..114) blocked IN-PROCESS in Go BOLA guard!
+	bolaBlocked := false
+	for id := 101; id <= 116; id++ {
+		req, _ := http.NewRequest(http.MethodGet, "http://"+pAddr+"/api/v1/orders/"+strconv.Itoa(id), nil)
+		req.Header.Set("X-Forwarded-For", "198.51.100.25")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("bola req %d: %v", id, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-Aegis-Layer2") == "go-bola" {
+			bolaBlocked = true
+			break
+		}
+	}
+	if !bolaBlocked {
+		t.Fatalf("expected in-process Go BOLA guard to block sequential object-ID enumeration")
+	}
+
+	// 4. Verify zero hot-path /api/v1/inspect Python hops were required for OpenAPI or BOLA!
+	if got := inspectCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 Engine /api/v1/inspect round-trips with In-Process Go Layer-2 active, got %d", got)
 	}
 }
 

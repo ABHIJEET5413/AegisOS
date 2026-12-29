@@ -340,9 +340,12 @@ class _CompiledIsolationForest:
         iforest: IsolationForest = pipeline.named_steps["iforest"]
         self.active_cols = tuple(active_cols)
         self.mean_arr = scaler.mean_.astype(np.float64)
-        self.inv_scale_arr = (1.0 / np.where(scaler.scale_ == 0.0, 1.0, scaler.scale_)).astype(np.float64)
+        self.scale_arr = np.where(scaler.scale_ == 0.0, 1.0, scaler.scale_).astype(np.float64)
+        self.inv_scale_arr = (1.0 / self.scale_arr).astype(np.float64)
         self.mean_list = self.mean_arr.tolist()
+        self.scale_list = self.scale_arr.tolist()
         self.inv_scale_list = self.inv_scale_arr.tolist()
+        self.max_samples = int(iforest._max_samples)
         self.c_max = float(_average_path_length(np.array([iforest._max_samples]))[0])
         self.offset = float(iforest.offset_)
         self.n_trees = len(iforest.estimators_)
@@ -350,6 +353,7 @@ class _CompiledIsolationForest:
 
         self.cython_trees: List[Tuple[Any, np.ndarray]] = []
         self.flat_trees: List[Tuple[List[int], List[int], List[int], List[float], List[float]]] = []
+        self.tree_node_samples: List[List[int]] = []
 
         for est in iforest.estimators_:
             tr = est.tree_
@@ -374,6 +378,7 @@ class _CompiledIsolationForest:
                     node_depth.tolist(),
                 )
             )
+            self.tree_node_samples.append([int(x) for x in tr.n_node_samples.tolist()])
 
     def decision_function_single(self, vec: np.ndarray) -> float:
         xs = [(float(vec[col]) - m) * inv_s for col, m, inv_s in zip(self.active_cols, self.mean_list, self.inv_scale_list)]
@@ -474,7 +479,9 @@ class ServiceAnomalyModel:
         median = float(self.metadata.get("decision_func_median", 0.15))
         spread = max(0.03, median - boundary)
         self._boundary = boundary
-        self._center = boundary + 0.16 * spread
+        # logit(0.65) * 0.20 = 0.1238, so 0.123 places score=0.649 (< 0.65) strictly at raw_df == boundary:
+        # inliers at/above boundary stay < 0.65 (0% FP) while outliers strictly below boundary trigger >= 0.65.
+        self._center = boundary + 0.123 * spread
         self._inv_scale_sig = 1.0 / (0.20 * spread)
 
     def _try_load_onnx(self) -> None:
@@ -648,7 +655,8 @@ class ServiceAnomalyModel:
         p01 = float(np.percentile(normal_df, 1))
         p05 = float(np.percentile(normal_df, 5))
         median = float(np.median(normal_df))
-        boundary = float(np.percentile(normal_df, 0.5))
+        # Cap boundary at 0.0 (sklearn's inlier/outlier hyperplane) so clean inliers (df >= 0) never trigger FP.
+        boundary = min(float(np.percentile(normal_df, 0.5)), 0.0)
 
         onnx_ok = self._try_export_onnx(pipeline, len(active_cols))
         train_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -747,6 +755,52 @@ class ServiceAnomalyModel:
         self.total_inferences += len(scored)
         self.anomalies_flagged += sum(1 for _, is_a in scored if is_a)
         return scored
+
+    def export_compiled_snapshot(self) -> Optional[Dict[str, Any]]:
+        """
+        Deterministically serializes the compiled 22-feature Pure Unsupervised IsolationForest
+        (flat tree arrays, StandardScaler params, active mask, sigmoid calibration, and per-route/RPM
+        baseline stats) for zero-cgo lock-free in-process inference inside `gateway-go`.
+        """
+        with self._lock:
+            compiled = self._compiled
+            if compiled is None or self.mode == "learning":
+                return None
+            active_set = set(compiled.active_cols)
+            trees_out: List[Dict[str, Any]] = []
+            for idx, (cl, cr, feat, thresh, nd) in enumerate(compiled.flat_trees):
+                trees_out.append(
+                    {
+                        "children_left": cl,
+                        "children_right": cr,
+                        "feature": feat,
+                        "threshold": thresh,
+                        "n_node_samples": compiled.tree_node_samples[idx],
+                        "node_depth": nd,
+                    }
+                )
+            return {
+                "snapshot_version": 1,
+                "service_name": self.service_name,
+                "mode": self.mode,
+                "trained_at": float(self.metadata.get("trained_at", 0.0)),
+                "feature_names": list(FEATURE_NAMES),
+                "active_cols": list(compiled.active_cols),
+                "active_mask": [i in active_set for i in range(len(FEATURE_NAMES))],
+                "scaler_mean": list(compiled.mean_list),
+                "scaler_scale": list(compiled.scale_list),
+                "offset": float(compiled.offset),
+                "c_max": float(compiled.c_max),
+                "max_samples": int(compiled.max_samples),
+                "threshold": float(self.anomaly_threshold),
+                "calibrated_boundary": float(self._boundary),
+                "sigmoid_center": float(self._center),
+                "sigmoid_inv_scale": float(self._inv_scale_sig),
+                "route_stats": {k: dict(v) for k, v in self.route_stats.items()},
+                "known_route_methods": dict(self.known_route_methods),
+                "rpm_stats": dict(self.rpm_stats),
+                "trees": trees_out,
+            }
 
     def get_status(self) -> Dict[str, Any]:
         with self._lock:
@@ -914,6 +968,13 @@ class PerServiceMLManager:
     ) -> Dict[str, Any]:
         model = self.get_model(service_name, anomaly_threshold, min_baseline_samples)
         return model.train_from_baseline(force_mode=force_mode)
+
+    def export_service_snapshot(self, service_name: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            m = self._models.get((service_name or "default").strip() or "default")
+            if m is None:
+                return None
+        return m.export_compiled_snapshot()
 
     def get_all_statuses(self, service_name: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
         with self._lock:

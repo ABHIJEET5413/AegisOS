@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PLAYGROUND_CLIENT_JS, PLAYGROUND_EXTRA_CSS, PLAYGROUND_HTML } from './playground.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(__dirname, 'dist');
@@ -10,7 +11,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 
 const SITE_URL = (process.env.SITE_URL || 'https://abhijeet5413.github.io/AegisOS').replace(/\/$/, '');
 const REPO_URL = 'https://github.com/ABHIJEET5413/AegisOS';
-const VERSION = '6.0.0';
+const VERSION = '7.0.0';
 const TODAY = new Date().toISOString().slice(0, 10);
 
 function escHtml(s) {
@@ -79,7 +80,7 @@ tr:last-child td{border-bottom:none}
 footer{padding:36px 0;border-top:1px solid var(--border);color:var(--muted);font-size:.86rem;margin-top:40px}
 footer .f-inner{display:flex;flex-wrap:wrap;justify-content:space-between;gap:14px;align-items:center}
 @media(max-width:700px){nav .inner{height:auto;padding:12px 0;flex-direction:column;align-items:flex-start}}
-`;
+` + PLAYGROUND_EXTRA_CSS;
 
 const CLIENT_JS = `
 document.querySelectorAll('[data-tab-group]').forEach((group)=>{
@@ -107,7 +108,7 @@ function codeBlock(label, code) {
   return `<div class="code-wrap"><div class="code-head"><span>${escHtml(label)}</span><button class="copy-btn" type="button">Copy</button></div><pre><code>${escHtml(code.trim())}</code></pre></div>`;
 }
 
-function renderLayout({ route, title, description, keywords, body, extraJsonLd = null }) {
+function renderLayout({ route, title, description, keywords, body, extraJsonLd = null, extraJs = '' }) {
   const canonical = `${SITE_URL}${route === '/' ? '/' : route}`;
   const ogImage = `${SITE_URL}/og-card.svg`;
   const basePrefix = route === '/' ? './' : '../';
@@ -128,12 +129,13 @@ function renderLayout({ route, title, description, keywords, body, extraJsonLd =
     codeRepository: REPO_URL,
     programmingLanguage: ['Python', 'JavaScript', 'TypeScript', 'Go', 'Java'],
     description:
-      'Open-source autonomous cyber-immune WAF (embedded Coraza v3 + OWASP CRS v4), Learned SQL AST RASP, stateful OpenAPI shadow honeypot, and self-healing API gateway with Go Edge Gateway (HTTP/2 h2c + HTTP/3 QUIC + gRPC), Proxy-WASM, Envoy ext_authz, and 3-line SDKs for Node.js, Python, Go, and Java 17 / Spring Boot.',
+      'Open-source autonomous cyber-immune WAF (in-process Coraza v3 + OWASP CRS v4 with Adaptive PL1->PL2/PL3 escalation, Go in-process 22-feature Pure ML + OpenAPI + BOLA, JA4/JA4H TLS fingerprinting), zero-code auto-RASP agents, TinyGo Proxy-WASM, OIDC/RBAC & hash-chained audit logs, and self-healing API gateway.',
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
   };
 
   const navItems = [
     ['/', 'Home'],
+    ['/playground/', 'Playground'],
     ['/architecture/', 'Architecture'],
     ['/benchmarks/', 'Benchmarks'],
     ['/compare/', 'Compare'],
@@ -198,7 +200,7 @@ function renderLayout({ route, title, description, keywords, body, extraJsonLd =
       </div>
     </div>
   </footer>
-  <script>${CLIENT_JS}</script>
+  <script>${CLIENT_JS}${extraJs ? '\n' + extraJs : ''}</script>
 </body>
 </html>`;
 }
@@ -229,16 +231,17 @@ const PAGES = [
       auto-rules, auto-scale replicas, and self-heal crashed containers — autonomously.
     </p>
     <div class="cta-row">
-      <a class="btn btn-primary" href="#quickstart">60-Second Quickstart</a>
+      <a class="btn btn-primary" href="./playground/">Try Interactive Playground ($0 In-Browser)</a>
+      <a class="btn" href="#quickstart">60-Second Quickstart</a>
       <a class="btn" href="./benchmarks/">Live GoTestWAF Benchmarks</a>
       <a class="btn" href="./compare/">Compare WAFs</a>
       <a class="btn" href="${REPO_URL}" target="_blank" rel="noopener">View on GitHub</a>
     </div>
     <div class="stat-grid">
-      <div class="stat-card"><div class="stat-label">GoTestWAF Full-Protocol</div><div class="stat-val" style="color:var(--emerald)">96.22%</div><div class="stat-sub">100% API (GraphQL/gRPC/REST/SOAP/non-crud) · 100% TN (0/141 FP)</div></div>
-      <div class="stat-card"><div class="stat-label">Go Edge + Coraza CRS v4</div><div class="stat-val" style="color:var(--cyan)">2,588 req/s</div><div class="stat-sub">1.53× Node WITH Coraza PL1 · 3,711 req/s fast-path · H2/H3 QUIC</div></div>
-      <div class="stat-card"><div class="stat-label">Uncached Inspect p95</div><div class="stat-val" style="color:var(--violet)">30.25 ms</div><div class="stat-sub">647 req/s · 0.0234 ms/ev compiled 22-feat Pure ML (0% FPR)</div></div>
-      <div class="stat-card"><div class="stat-label">Proxy-WASM + 4 SDKs + eBPF</div><div class="stat-val" style="color:var(--amber)">Zero-Code</div><div class="stat-sub">WASI filter · Envoy ext_authz · Node/Py/Go/Java · SQL AST RASP</div></div>
+      <div class="stat-card"><div class="stat-label">GoTestWAF Full-Protocol</div><div class="stat-val" style="color:var(--emerald)">96.18%</div><div class="stat-sub">100% API (GraphQL/gRPC/REST/SOAP/non-crud) · 100% TN (0/141 FP)</div></div>
+      <div class="stat-card"><div class="stat-label">In-Process Go L1+L2</div><div class="stat-val" style="color:var(--cyan)">5.6 µs ML</div><div class="stat-sub">2,428 req/s full stack · Adaptive PL1→3 (60.1% unseen CRS) · 0 alloc tree walk</div></div>
+      <div class="stat-card"><div class="stat-label">TinyGo Proxy-WASM</div><div class="stat-val" style="color:var(--violet)">147.9 KB</div><div class="stat-sub">Zero-regex WASI filter verified live in Envoy V8 · Zero-Code Auto-RASP</div></div>
+      <div class="stat-card"><div class="stat-label">Enterprise Control Plane</div><div class="stat-val" style="color:var(--amber)">OIDC + RBAC</div><div class="stat-sub">4-role multi-tenant RBAC · SHA-256 hash-chained audit logs · $0 self-hosted</div></div>
     </div>
   </div>
 </section>
@@ -354,10 +357,20 @@ helm upgrade --install aegis deploy/helm/aegis-os \\
 `,
   },
   {
-    route: '/architecture/',
-    title: 'Architecture & MAPE-K Control Loop — AegisOS v6.0',
+    route: '/playground/',
+    title: 'Interactive Browser Security Playground ($0 Zero-Server) — AegisOS v7.0',
     description:
-      'Deep dive into AegisOS v6.0 MAPE-K architecture: Go Edge Gateway with embedded Coraza WAF v3 + OWASP CRS v4 (HTTP/2 + HTTP/3 QUIC), Proxy-WASM filter, Node/Python/Go/Java SDKs, Learned SQL AST RASP, 22-feature pure unsupervised IsolationForest, Stateful OpenAPI Shadow Honeypot, and multi-service orchestrators.',
+      'Try AegisOS v7.0 live in your browser with zero backend servers: multi-pass WAF canonicalizer, Learned SQL AST Baseline RASP, GraphQL AST complexity guard, and Positive-Security OpenAPI 3.x mass-assignment validator.',
+    keywords:
+      'interactive WAF playground, SQL AST RASP demo, GraphQL security tester, OpenAPI schema validator playground, OWASP canonicalizer demo',
+    body: PLAYGROUND_HTML,
+    extraJs: PLAYGROUND_CLIENT_JS,
+  },
+  {
+    route: '/architecture/',
+    title: 'Architecture & MAPE-K Control Loop — AegisOS v7.0',
+    description:
+      'Deep dive into AegisOS v7.0 MAPE-K architecture: Go Edge Gateway with Adaptive Coraza WAF v3 + OWASP CRS v4 (PL1->PL3), In-Process Go 22-feature Pure ML + OpenAPI + BOLA + JA4/JA4H + HTTP/3 QUIC, 148 KB TinyGo Proxy-WASM filter, Zero-Code Auto-RASP, OIDC/RBAC & hash-chained audit logs, Stateful Shadow Honeypot, and multi-service orchestrators.',
     keywords:
       'MAPE-K architecture, self-healing API architecture, OpenAPI shadow honeypot, IsolationForest anomaly detection, ReDoS safe WAF, multi-service gateway',
     body: `
@@ -412,15 +425,15 @@ Clients ──▶ Multi-Service Streaming Gateway (:8080) [Optional Zero-Code Ed
   },
   {
     route: '/benchmarks/',
-    title: 'Empirical Benchmarks, GoTestWAF Full-Protocol & Unseen OWASP CRS v4 — AegisOS v6.0',
+    title: 'Empirical Benchmarks, GoTestWAF Full-Protocol & 3-Mode Unseen OWASP CRS v4 — AegisOS v7.0',
     description:
-      'Live measured Go + Coraza CRS v4 vs Node gateway performance, 4-layer scientifically honest benchmarks, full-protocol wallarm/gotestwaf (96.22%, 100% API, 100% TN), and fixed dual-mode unseen OWASP CRS v4 regression corpus (4,642 tests) for AegisOS v6.0.',
+      'Live measured Go In-Process Full Stack (Coraza Adaptive PL + Go 22-feat Pure ML + OpenAPI + BOLA + JA4) vs Fast-Path vs Node gateway, 4-layer scientifically honest benchmarks, full-protocol wallarm/gotestwaf, and 3-mode unseen OWASP CRS v4 regression corpus for AegisOS v7.0.',
     keywords:
-      'GoTestWAF benchmark, OWASP CRS benchmark, Coraza WAF benchmark, Go reverse proxy WAF benchmark, open source WAF accuracy, IsolationForest false positive rate',
+      'GoTestWAF benchmark, OWASP CRS benchmark, Coraza WAF benchmark, Go reverse proxy WAF benchmark, open source WAF accuracy, IsolationForest false positive rate, JA4 TLS fingerprinting',
     body: `
 <section class="hero" style="padding:46px 0 28px">
   <div class="container">
-    <span class="pill">SCIENTIFICALLY HONEST BENCHMARKS · v6.0</span>
+    <span class="pill">SCIENTIFICALLY HONEST BENCHMARKS · v7.0</span>
     <h1>Empirical Performance &amp; <span class="grad">Dual External Benchmarks</span></h1>
     <p class="lead">Every layer is measured in isolation with zero inflated ML claims, validated on two independent external benchmarks: full-protocol <code>wallarm/gotestwaf</code> (REST + SOAP + XMLRPC + GraphQL + gRPC + non-crud) and the fixed dual-mode unseen 4,642-test <strong>OWASP Core Rule Set v4</strong> regression suite.</p>
   </div>
@@ -429,29 +442,31 @@ Clients ──▶ Multi-Service Streaming Gateway (:8080) [Optional Zero-Code Ed
   <div class="container">
     <h2>1. External <code>wallarm/gotestwaf</code> v0.5.8 Full-Protocol Scorecard (Unmodified)</h2>
     <div class="callout">
-      Executed live against <strong>AegisOS v6.0</strong> (Go Edge Gateway <code>gateway-go</code> with embedded <strong>Coraza WAF v3 + Official OWASP CRS v4 (PL1)</strong>, Two-Tier Hybrid Consensus, RFC method hygiene, HTTP/2 <code>h2c</code>, and 128 KB head / 16 KB tail peek → Authenticated Engine v6.0 → Multi-Protocol REST + GraphQL + gRPC target) across all 822 probes: <strong>96.22% overall</strong>, <strong>100.00% API Security (20/20)</strong>, <strong>84.87% App TP (581/681)</strong>, and <strong>100.00% True Negative (0/141 FP)</strong> in 5.90s with 0 failed sockets.
+      Executed live against <strong>AegisOS v7.0</strong> (Go Edge Gateway <code>gateway-go</code> with embedded <strong>Coraza WAF v3 + Official OWASP CRS v4 (PL1)</strong>, In-Process Go Layer-2, JA4/JA4H fingerprinting, RFC method hygiene, HTTP/2 <code>h2c</code>, and 128 KB head / 16 KB tail peek → Authenticated Engine v7.0 → Multi-Protocol REST + GraphQL + gRPC target) across all 822 probes: <strong>96.18% overall</strong>, <strong>100.00% API Security (20/20)</strong>, <strong>84.72% App TP (580/681)</strong>, and <strong>100.00% True Negative (0/141 FP)</strong> in 4.17s with 0 failed sockets.
     </div>
     <div class="code-wrap"><div class="code-head"><span>benchmarks/gotestwaf_scorecard.md (unmodified)</span><button class="copy-btn" type="button">Copy</button></div><pre><code>${escHtml(gtwPreBlock)}</code></pre></div>
 
-    <h2 style="margin-top:38px">2. Second Unseen External Corpus: Official OWASP CRS v4 (4,642 Tests — Fixed Dual-Mode Harness)</h2>
+    <h2 style="margin-top:38px">2. Second Unseen External Corpus: Official OWASP CRS v4 (4,642 Tests — 3-Mode Evaluation)</h2>
     <div class="callout">
-      Evaluated completely unmodified against <code>coreruleset/coreruleset</code> (CRS 930–944) — never used during rule development: <strong>Full Production Edge (gateway-go + Coraza CRS v4 PL1 + Engine v6.0)</strong> achieves <strong>94.71% Precision</strong>, <strong>47.76% Recall (1,826/3,823)</strong>, <strong>63.50% F1</strong> (74.42% PHP, 66.93% Java, 61.21% XSS, 54.25% Generic) vs. <strong>Engine Layer-1 Standalone (no Coraza)</strong> at <strong>92.80% Precision</strong>, <strong>17.19% Recall (657/3,823)</strong>, <strong>29.00% F1</strong> (a 2.78× unseen recall jump).
+      Evaluated completely unmodified against <code>coreruleset/coreruleset</code> (CRS 930–944) — never used during rule development: <strong>Full Edge v7.0 — Adaptive PL1→PL2/PL3 (gateway-go + In-Process L2)</strong> achieves <strong>95.83% Precision</strong>, <strong>60.08% Recall (2,297/3,823)</strong>, <strong>73.86% F1</strong> (75.58% PHP, 74.90% Node/Generic, 69.46% Java at 100% TNR, 51.28% RCE, 48.76% SQLi) vs. <strong>Static PL1 Default</strong> at <strong>46.66% Recall (62.52% F1)</strong> and <strong>Engine Layer-1 Standalone (no Coraza)</strong> at <strong>17.19% Recall (29.00% F1)</strong> — a <strong>3.49× unseen recall jump</strong> with zero benign TNR penalty vs PL1!
     </div>
     ${unseenRaw ? `<div class="code-wrap"><div class="code-head"><span>benchmarks/unseen_scorecard.md (unmodified)</span><button class="copy-btn" type="button">Copy</button></div><pre><code>${escHtml(unseenRaw)}</code></pre></div>` : ''}
 
-    <h2 style="margin-top:38px">3. Go Edge Gateway (Coraza CRS v4 ON vs OFF) vs Node Gateway &amp; Engine Throughput</h2>
+    <h2 style="margin-top:38px">3. Go Edge v7.0 Full Stack vs Fast-Path vs Node Gateway &amp; Engine Throughput</h2>
     <table>
-      <thead><tr><th>Benchmark</th><th>Measured v6.0 Result</th><th>Architecture</th></tr></thead>
+      <thead><tr><th>Benchmark</th><th>Measured v7.0 Result</th><th>Architecture</th></tr></thead>
       <tbody>
-        <tr><td><strong>Go Edge + Coraza CRS v4 PL1 (<code>gateway-go</code>)</strong> (2,000 reqs, c=32)</td><td class="ok">2,588.3 req/s · p50 11.50 ms · 1.53× Node</td><td>In-Process OWASP CRS v4 PL1 · HTTP/2 h2c · HTTP/3 QUIC · gRPC</td></tr>
-        <tr><td><strong>Go Edge Fast-Path (CRS OFF)</strong> (2,000 reqs, c=32)</td><td class="ok">3,711.1 req/s · p50 7.78 ms · 2.19× Node</td><td>Zero-Code Edge fast-path (<code>-bench</code>: 0.091 ms/op, 14,660 B/op)</td></tr>
-        <tr><td><strong>SDK Fast-Path Overhead</strong> (Node, Python ASGI, Go)</td><td class="ok">Node +0.251 ms · Python +0.015 ms · Go 0.142 ms/op</td><td>O(n) clean path short-circuit, dual-window peek, 1.5 MB SHA-256</td></tr>
-        <tr><td><strong>Uncached Concurrent <code>/api/v1/inspect</code></strong> (200 distinct)</td><td class="ok">647.1 req/s · p50 22.50 ms · p95 30.25 ms</td><td>Single-pass <code>PreparedRequest</code> + compiled 22-feat IsolationForest</td></tr>
-        <tr><td><strong>Vectorized Telemetry Ingestion</strong> (2,400 events)</td><td class="ok">5,219.4 events/s · /health p95 15.22 ms</td><td>Off-loop batch scoring + SQLite WAL / pooled PostgreSQL 16</td></tr>
-        <tr><td><strong>Compiled 22-Feature Pure ML</strong> (0 regexes)</td><td class="ok">0.0234 ms/ev · 100% zero-day recall · 0.0% FPR</td><td>Pure statistical bigram entropy, route surprisal &amp; burst z-score</td></tr>
+        <tr><td><strong>Go Edge v7.0 Full Stack (<code>gateway-go</code>)</strong> (2,000 reqs, c=32)</td><td class="ok">2,428.4 req/s · p50 12.22 ms · 1.61× Node</td><td>Adaptive Coraza PL1→3 + Go 22-Feat Pure ML + Go OpenAPI + Go BOLA + JA4 + H2/H3</td></tr>
+        <tr><td><strong>Go Edge Fast-Path (CRS OFF)</strong> (2,000 reqs, c=32)</td><td class="ok">2,792.2 req/s · p50 11.28 ms · 1.86× Node</td><td>Zero-Code Edge fast-path (<code>-bench</code>: 0.067 ms/op, 15,201 B/op)</td></tr>
+        <tr><td><strong>In-Process Go 22-Feature Pure ML</strong> (<code>gateway-go/internal/ml</code>)</td><td class="ok">0.0056 ms/req · tree walk 0.00225 ms (0 allocs)</td><td>100% pure IsolationForest · Python numerical parity <code>max_diff = 4.44e-16</code></td></tr>
+        <tr><td><strong>TinyGo Proxy-WASM Filter</strong> (<code>deploy/wasm</code>)</td><td class="ok">147.9 KB (151,450 B) · Envoy V8 E2E PASS</td><td>Zero-regex O(n) WASI filter verified live in <code>envoyproxy/envoy:v1.31-latest</code></td></tr>
+        <tr><td><strong>SDK Fast-Path Overhead</strong> (Node, Python ASGI, Go)</td><td class="ok">Node +0.078 ms · Python +0.046 ms · Go 0.238 ms/op</td><td>O(n) clean path short-circuit, dual-window peek, 1.5 MB SHA-256</td></tr>
+        <tr><td><strong>Uncached Concurrent <code>/api/v1/inspect</code></strong> (200 distinct)</td><td class="ok">565.1 req/s · p50 25.90 ms · p95 39.79 ms</td><td>Single-pass <code>PreparedRequest</code> + compiled 22-feat IsolationForest</td></tr>
+        <tr><td><strong>Vectorized Telemetry Ingestion</strong> (2,400 events)</td><td class="ok">8,692.9 events/s · /health p95 23.84 ms</td><td>Off-loop batch scoring + SQLite WAL / pooled PostgreSQL 16 + Redis 7 HA</td></tr>
+        <tr><td><strong>Compiled Python 22-Feature Pure ML</strong> (0 regexes)</td><td class="ok">0.0416 ms/ev · 100% zero-day recall (30/30) · 0.0% FPR</td><td>Pure statistical bigram entropy, route surprisal &amp; burst z-score</td></tr>
       </tbody>
     </table>
-    <p style="color:var(--muted)">Reproduce locally: <code>python benchmarks/run_benchmarks.py</code>, <code>python benchmarks/run_gotestwaf.py</code>, and <code>python benchmarks/run_unseen_eval.py --mode both</code>. Full tables in <a href="${REPO_URL}/blob/main/docs/BENCHMARKS.md">docs/BENCHMARKS.md</a>.</p>
+    <p style="color:var(--muted)">Reproduce locally: <code>python benchmarks/run_benchmarks.py</code>, <code>python benchmarks/run_gotestwaf.py</code>, and <code>python benchmarks/run_unseen_eval.py --mode all</code>. Full tables in <a href="${REPO_URL}/blob/main/docs/BENCHMARKS.md">docs/BENCHMARKS.md</a>.</p>
   </div>
 </section>
 `,
@@ -478,7 +493,7 @@ Clients ──▶ Multi-Service Streaming Gateway (:8080) [Optional Zero-Code Ed
         <thead>
           <tr>
             <th>Capability</th>
-            <th>AegisOS v6.0</th>
+            <th>AegisOS v7.0</th>
             <th>Coraza / ModSecurity</th>
             <th>SafeLine</th>
             <th>CrowdSec</th>
@@ -487,9 +502,10 @@ Clients ──▶ Multi-Service Streaming Gateway (:8080) [Optional Zero-Code Ed
           </tr>
         </thead>
         <tbody>
-          <tr><td><strong>License &amp; Self-Hosted</strong></td><td class="ok">100% MIT · Local/Cloud</td><td class="ok">Apache-2.0</td><td>GPL/Commercial tiers</td><td class="ok">MIT + Cloud CTI</td><td>Apache-2.0 + SaaS mgmt</td><td class="no">Proprietary SaaS</td></tr>
-          <tr><td><strong>Zero-Code Reverse Proxy &amp; OWASP CRS v4</strong></td><td class="ok">Embedded Coraza CRS v4 (H2/H3) + Proxy-WASM + Envoy</td><td class="ok">Yes (Nginx/Envoy/Caddy)</td><td class="ok">Yes (Nginx proxy)</td><td>Bouncer plugin</td><td class="ok">Yes (Nginx/Envoy/K8s)</td><td class="ok">Edge CDN proxy</td></tr>
-          <tr><td><strong>Native In-App SDKs (RASP)</strong></td><td class="ok">Node, Python, Go, Java + Learned SQL AST RASP</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td></tr>
+          <tr><td><strong>License &amp; Self-Hosted</strong></td><td class="ok">100% MIT · $0 Local/Cloud</td><td class="ok">Apache-2.0</td><td>GPL/Commercial tiers</td><td class="ok">MIT + Cloud CTI</td><td>Apache-2.0 + SaaS mgmt</td><td class="no">Proprietary SaaS</td></tr>
+          <tr><td><strong>Zero-Code Reverse Proxy &amp; Adaptive CRS v4</strong></td><td class="ok">In-Process Coraza PL1→PL2/3 + Go ML/OpenAPI/BOLA + JA4/H3 + TinyGo WASM</td><td class="ok">Yes (Nginx/Envoy/Caddy)</td><td class="ok">Yes (Nginx proxy)</td><td>Bouncer plugin</td><td class="ok">Yes (Nginx/Envoy/K8s)</td><td class="ok">Edge CDN proxy</td></tr>
+          <tr><td><strong>Zero-Code Auto-RASP &amp; Native SDKs</strong></td><td class="ok">Node (<code>--require</code>), Python (<code>aegis-run</code>), Java (<code>-javaagent</code>), Go</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td></tr>
+          <tr><td><strong>Enterprise OIDC/RBAC &amp; Audit Chain</strong></td><td class="ok">4-Role Tenant RBAC + OIDC/JWKS + SHA-256 Hash Chain</td><td class="no">No</td><td>Enterprise tier</td><td>Console SSO</td><td>SaaS SSO</td><td>Enterprise tier</td></tr>
           <tr><td><strong>Stateful OpenAPI Shadow Honeypot</strong></td><td class="ok">Built-in Per-Session CRUD + Canaries</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td><td class="no">No</td></tr>
           <tr><td><strong>Adaptive Auto-Rule Extraction + Governance</strong></td><td class="ok">Yes (shadow/approval/auto)</td><td class="no">Manual CRS tuning</td><td>Semantic AST</td><td>IP blocklists</td><td>ML model updates</td><td>Managed rules</td></tr>
           <tr><td><strong>Pure Unsupervised Per-Service ML</strong></td><td class="ok">22-feat IsolationForest</td><td class="no">Rule-only</td><td>Semantic parser</td><td>Log scenarios</td><td class="ok">Contextual ML</td><td class="ok">Enterprise tier</td></tr>
@@ -508,9 +524,9 @@ Clients ──▶ Multi-Service Streaming Gateway (:8080) [Optional Zero-Code Ed
   },
   {
     route: '/deployment/',
-    title: 'Production Deployment Guide (Coraza Go Edge, Proxy-WASM, Docker, Fly.io, Kubernetes & Helm) — AegisOS v6.0',
+    title: 'Production Deployment Guide (In-Process Go Edge, TinyGo Proxy-WASM, Auto-RASP, Docker & Helm) — AegisOS v7.0',
     description:
-      'Deploy AegisOS v6.0 in production using the aegis CLI, Go Edge Gateway (Coraza CRS v4 + HTTP/3 QUIC), Proxy-WASM filter, Envoy ext_authz, Docker Compose, 1-click Fly.io/Render sandboxes, or the hardened Kubernetes Helm chart.',
+      'Deploy AegisOS v7.0 in production using the aegis CLI, Go Edge Gateway (Adaptive Coraza CRS v4 + Go Pure ML + JA4 + HTTP/3 QUIC), TinyGo Proxy-WASM filter, Envoy ext_authz, Docker Compose, or the hardened Kubernetes Helm chart.',
     keywords:
       'AegisOS Kubernetes Helm, Docker Compose WAF, self-healing Kubernetes deployment, zero-code API gateway deployment',
     body: `
@@ -554,7 +570,7 @@ helm upgrade --install aegis deploy/helm/aegis-os \\
   },
   {
     route: '/security/',
-    title: 'Security Model, Deterministic Fail-Mode & Supply-Chain Provenance — AegisOS v6.0',
+    title: 'Security Model, OIDC/RBAC, Tamper-Evident Audit Chain & Deterministic Fail-Mode — AegisOS v7.0',
     description:
       'Fail-closed scoped control-plane authentication, anti-IP-spoofing right-to-left CIDR resolution, private-data-safe HTTP caching, ReDoS linear-time guarantee, and vulnerability disclosure policy.',
     keywords:

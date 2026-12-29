@@ -1,12 +1,13 @@
-# AegisOS v6.0 — Production Architecture & Engineering Specification
+# AegisOS v7.0 — Production Architecture & Engineering Specification
 
 ## 1. Platform Overview
 
-**AegisOS** is an application-agnostic, multi-service **Autonomous Cyber-Immune WAF (Embedded Coraza v3 + Official OWASP CRS v4), Learned SQL AST RASP & Self-Healing Platform** engineered around a closed-loop **MAPE-K (Monitor, Analyze, Plan, Execute, Knowledge)** control plane. Engineering teams can deploy:
-- **Zero-Code Go Edge Gateway (`gateway-go`)** with **embedded in-process Coraza WAF v3 + official OWASP CRS v4 (PL1 default, `1..4` configurable)**, Two-Tier Coraza-to-Engine Hybrid Consensus, RFC HTTP method hygiene, native HTTP/2 (`h2c` & TLS), opt-in **HTTP/3 (QUIC)** with `Alt-Svc` advertisement, TLS cert hot-reload, opt-in ACME/Let's Encrypt auto-TLS, deterministic `failMode` (`open` + local fallback or `closed` 503), and dual-window (`128 KB head + 16 KB tail`) O(1)-RAM streaming inspection in front of *any* HTTP/GraphQL/gRPC backend language (Java, Rust, PHP, Ruby, .NET, monoliths),
-- **Native Proxy-WASM Edge Filter (`deploy/wasm/aegis_filter.wasm`)** running directly inside Envoy, Istio, APISIX, or Traefik with microsecond overhead,
-- **Envoy `ext_authz` Adapter (`POST /api/v1/ext_authz`)** inside existing Envoy / Istio / Contour meshes, or
-- **3-Line Native Middleware SDKs** (`aegis-sdk-node`, `aegis-sdk-python` ASGI/WSGI, `aegis-sdk-go`, and `aegis-sdk-java` for Jakarta Servlet / Spring Boot 3) with deterministic `failMode` and optional **Learned SQL AST Baseline RASP** guards.
+**AegisOS v7.0** is an application-agnostic, multi-service **Autonomous Cyber-Immune WAF (In-Process Adaptive Coraza v3 + Official OWASP CRS v4), In-Process Go Layer-2 Engine (22-Feature Pure ML + OpenAPI 3.x + BOLA/IDOR + JA4/JA4H), Zero-Code Auto-RASP & Self-Healing Platform** engineered around a closed-loop **MAPE-K (Monitor, Analyze, Plan, Execute, Knowledge)** control plane — running 100% locally with **$0 mandatory cloud/API cost**:
+- **Zero-Code Go Edge Gateway (`gateway-go`)** executing BOTH **Layer 1** (Adaptive Per-Session Coraza WAF v3 + OWASP CRS v4 `PL1 → PL2/PL3`, RFC HTTP method hygiene, **JA4 TLS ClientHello + JA4H HTTP fingerprinting**) AND **Layer 2** (**In-Process Go 22-Feature Pure `IsolationForest` synced via `ML_MODEL_SYNC` with `< 1e-15` Python parity**, **Positive-Security OpenAPI 3.x validator via `SCHEMA_SYNC`**, and **BOLA/IDOR enumeration guard**) locally in Go with zero Python HTTP round-trips, alongside native HTTP/2 (`h2c` & TLS), opt-in **HTTP/3 (QUIC)**, TLS cert hot-reload, ACME auto-TLS, deterministic `failMode`, and O(1)-RAM dual-window (`128 KB head + 16 KB tail`) streaming inspection,
+- **Compact TinyGo Proxy-WASM Edge Filter (`deploy/wasm/aegis_filter.wasm`, `148 KB`, zero-regex)** verified live inside `envoyproxy/envoy:v1.31-latest` V8 Wasm for Envoy, Istio, APISIX, and Traefik,
+- **Envoy `ext_authz` Adapter (`POST /api/v1/ext_authz`)** inside existing Envoy / Istio / Contour meshes,
+- **Zero-Code Auto-Instrumentation RASP Agents & 3-Line SDKs** (`aegis-sdk-node` + `--require aegis-sdk-node/register`, `aegis-sdk-python` + `aegis-run`, `aegis-sdk-go`, and `io.github.abhijeet5413:aegis-sdk-java` + `-javaagent` + Spring `DataSource` `BeanPostProcessor`), and
+- **Enterprise Control Plane**: 4-role multi-tenant RBAC (`viewer | secops | sre | admin`), zero-dependency RFC 8017 RS256 OIDC/JWKS SSO, and cryptographically SHA-256 hash-chained tamper-evident audit logs (`GET /api/v1/audit/verify`).
 
 ---
 

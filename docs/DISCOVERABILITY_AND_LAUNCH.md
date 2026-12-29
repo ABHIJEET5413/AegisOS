@@ -1,4 +1,4 @@
-# AegisOS v6.0 — Global Discoverability, Supply-Chain Release & Launch Playbook
+# AegisOS v7.0 — Global Discoverability, Supply-Chain Release & Launch Playbook
 
 This playbook contains the exact metadata, release commands, and high-signal distribution channels to make **AegisOS** globally discoverable across GitHub, Google Search, package registries, container hubs, Kubernetes catalogs, and developer communities.
 
@@ -6,9 +6,9 @@ This playbook contains the exact metadata, release commands, and high-signal dis
 
 ## 1. GitHub Repository Metadata (About Box)
 
-### Description (322 / 350 chars)
+### Description (340 / 350 chars)
 ```text
-Open-source autonomous cyber-immune WAF (embedded Coraza v3 + OWASP CRS v4), Learned SQL AST RASP, stateful OpenAPI shadow honeypot & self-healing gateway. Go Edge (HTTP/2+HTTP/3 QUIC) + Proxy-WASM + Envoy ext_authz + Node, Python, Go & Java/Spring SDKs. 96.22% GoTestWAF (100% API · 0% FP), 22-feat Pure ML & eBPF bridge.
+Open-source $0 autonomous cyber-immune WAF & self-healing platform. In-process Go Edge (Adaptive Coraza CRS v4 PL1→PL3, 5.6µs Go 22-feat Pure ML, OpenAPI, BOLA, JA4 TLS, HTTP/3), 148KB TinyGo Envoy WASM, zero-code Auto-RASP (Node/Python/Java), OIDC/RBAC & hash-chained audit logs, stateful honeypot. 96.18% GoTestWAF (100% API·0% FP).
 ```
 
 ### Website URL (after enabling GitHub Pages)
@@ -26,19 +26,19 @@ Upload `website/public/og-card.svg` (or a 1280×640 PNG export of it) under **Se
 
 ---
 
-## 2. Exact Release & Registry Publishing Commands (`v6.0.0`)
+## 2. Exact Release & Registry Publishing Commands (`v7.0.0`)
 
-### A. Enable GitHub Pages (SEO Docs Site)
+### A. Enable GitHub Pages (SEO Docs Site + $0 Browser Playground)
 1. In GitHub repo **Settings → Pages → Build and deployment**, set **Source** to **GitHub Actions**.
 2. Push `.github/workflows/docs.yml` (or trigger **Actions → Deploy Docs Site to GitHub Pages → Run workflow**).
-3. Submit `https://abhijeet5413.github.io/AegisOS/sitemap.xml` to **Google Search Console** and **Bing Webmaster Tools** for immediate search indexing.
+3. Submit `https://abhijeet5413.github.io/AegisOS/sitemap.xml` to **Google Search Console** and **Bing Webmaster Tools** for immediate search indexing (includes `/playground/`).
 
 ### B. Tag & Trigger Automated Supply-Chain Release Pipeline (Signed GHCR + SBOM + Attestations + Helm + npm/PyPI/Maven)
 Ensure optional repository secrets/vars (`ENABLE_NPM_PUBLISH`, `NPM_TOKEN`, `ENABLE_PYPI_PUBLISH`, `ENABLE_MAVEN_PUBLISH`) are configured under **Settings → Secrets and variables → Actions**, then push the annotated release tag:
 
 ```bash
-git tag -a v6.0.0 -m "AegisOS v6.0.0 — Embedded Coraza OWASP CRS v4, HTTP/3 QUIC, Proxy-WASM, Deterministic Fail-Mode, Learned SQL AST RASP, Java Parity & Supply-Chain Provenance"
-git push origin v6.0.0
+git tag -a v7.0.0 -m "AegisOS v7.0.0 — In-Process Go L2 (Pure ML/OpenAPI/BOLA), Adaptive Coraza PL1->PL3, JA4/JA4H, Zero-Code Auto-RASP, 148 KB TinyGo Envoy WASM, OIDC/RBAC + Audit Chain & $0 Browser Playground"
+git push origin v7.0.0
 ```
 
 ### C. Manual Registry Verification / Publish Commands (if running locally)

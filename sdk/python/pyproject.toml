@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aegis-sdk-python"
-version = "6.0.0"
-description = "AegisOS v6.0 Production ASGI & WSGI Middleware SDK for FastAPI, Starlette, Flask & Django — Autonomous WAF, Stateful OpenAPI Shadow Honeypot Deception, Dual-Window 128 KB + 16 KB Streaming Inspection, Learned SQL AST Baseline RASP & Deterministic Fail-Mode"
+version = "7.0.0"
+description = "AegisOS v7.0 Production ASGI, WSGI & Zero-Code Auto-RASP SDK for FastAPI, Starlette, Flask & Django — Autonomous WAF, Stateful OpenAPI Shadow Honeypot Deception, Dual-Window 128 KB + 16 KB Streaming Inspection, `aegis-run` Zero-Code Auto-RASP & Learned SQL AST Baseline RASP"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
@@ -47,6 +47,9 @@ dependencies = [
     "websockets>=12.0",
     "psutil>=5.9.0",
 ]
+
+[project.scripts]
+aegis-run = "aegis_sdk.auto_rasp:run_cli"
 
 [project.urls]
 Homepage = "https://abhijeet5413.github.io/AegisOS/"

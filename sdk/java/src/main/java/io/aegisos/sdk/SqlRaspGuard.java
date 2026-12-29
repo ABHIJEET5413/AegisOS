@@ -3,6 +3,7 @@ package io.aegisos.sdk;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.Statement;
+import javax.sql.DataSource;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -323,6 +324,25 @@ public final class SqlRaspGuard {
             );
         }
         return null;
+    }
+
+    /**
+     * Wraps any standard JDBC {@link DataSource} in a zero-dependency dynamic proxy whose
+     * {@code getConnection(...)} automatically returns SQL-RASP-protected {@link Connection}s.
+     */
+    public DataSource wrapDataSource(DataSource delegate) {
+        if (delegate == null) return null;
+        return (DataSource) Proxy.newProxyInstance(
+                DataSource.class.getClassLoader(),
+                new Class<?>[]{DataSource.class},
+                (proxy, method, args) -> {
+                    Object res = method.invoke(delegate, args);
+                    if ("getConnection".equals(method.getName()) && res instanceof Connection conn) {
+                        return wrapConnection(conn);
+                    }
+                    return res;
+                }
+        );
     }
 
     /**

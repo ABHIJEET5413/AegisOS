@@ -54,7 +54,7 @@ from schemas import (
     ServicePolicyUpdateIn,
     TelemetryBatchIn,
 )
-from security import AuthManager, constant_time_equals
+from security import AuthManager, AuthPrincipal, constant_time_equals
 from state import RedisStateBus
 
 logger = logging.getLogger("aegis.engine")
@@ -230,7 +230,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
 
     app = FastAPI(
         title="AegisOS Autonomous MAPE-K Engine",
-        version="6.0.0",
+        version="7.0.0",
         description="Production Multi-Service Autonomous Cyber-Immune & Self-Healing Control Plane",
         lifespan=lifespan,
     )
@@ -268,9 +268,11 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         return {
             "status": "healthy",
             "service": "aegis-engine",
-            "version": "6.0.0",
+            "version": "7.0.0",
             "environment": cfg.environment,
             "readonly_demo": cfg.readonly_demo,
+            "oidc_enabled": auth.oidc_enabled(),
+            "rbac_roles": ["viewer", "secops", "sre", "admin"],
             "storage_backend": knowledge.backend,
             "storage_pool": knowledge.pool_stats(),
             "redis_connected": redis_bus.connected,
@@ -285,18 +287,30 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
     async def prometheus_metrics() -> Response:
         return Response(content=metrics.render_prometheus(), media_type="text/plain; version=0.0.4; charset=utf-8")
 
-    # ---- Admin Auth Login (Exchanges Admin API Key for Signed JWT) ----
+    # ---- RBAC / Admin Auth Login (Exchanges Admin or RBAC API Key for Signed Scoped JWT) ----
     @app.post("/api/v1/auth/login")
     async def admin_login(body: AdminLoginRequest) -> Dict[str, Any]:
-        if not constant_time_equals(body.api_key, cfg.admin_api_key):
-            raise HTTPException(status_code=401, detail="Invalid admin API key")
-        return auth.issue_admin_jwt(subject="war-room-admin")
+        principal = auth.resolve_api_key_principal(body.api_key)
+        if principal is None:
+            raise HTTPException(status_code=401, detail="Invalid admin or RBAC API key")
+        return auth.issue_admin_jwt(
+            subject=principal.subject,
+            role=principal.role,
+            allowed_services=principal.allowed_services,
+        )
+
+    @app.get("/api/v1/auth/me")
+    async def auth_me(principal: AuthPrincipal = Depends(auth.require_admin)) -> Dict[str, Any]:
+        return {**principal.to_dict(), "oidc_enabled": auth.oidc_enabled()}
 
     @app.post("/api/v1/auth/sandbox-token")
     async def sandbox_viewer_token() -> Dict[str, Any]:
         if not cfg.readonly_demo:
             raise HTTPException(status_code=404, detail="Sandbox viewer token disabled outside AEGIS_READONLY_DEMO=true")
-        return {**auth.issue_admin_jwt(subject="sandbox-viewer", ttl_seconds=3600), "readonly": True}
+        return {
+            **auth.issue_admin_jwt(subject="sandbox-viewer", ttl_seconds=3600, role="viewer"),
+            "readonly": True,
+        }
 
     # ---- Envoy HTTP ext_authz Integration (v5.0) ----
     async def _handle_envoy_ext_authz(request: Request, forwarded_path: str = "") -> Response:
@@ -463,23 +477,78 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
     async def get_sdk_policy(service_name: str = "default") -> Dict[str, Any]:
         return await asyncio.to_thread(planner.build_sdk_policy, service_name)
 
+    @app.get("/api/v1/ml/{service_name}/snapshot", dependencies=[Depends(auth.require_sdk)])
+    async def get_ml_model_snapshot(service_name: str) -> Dict[str, Any]:
+        snap = await asyncio.to_thread(ml_manager.export_service_snapshot, service_name)
+        return {
+            "available": snap is not None,
+            "service_name": service_name,
+            "snapshot": snap,
+        }
+
+    @app.get("/api/v1/schemas/{service_name}/spec", dependencies=[Depends(auth.require_sdk)])
+    async def get_schema_spec_for_sdk(service_name: str) -> Dict[str, Any]:
+        bundle = schema_validator.get_spec(service_name)
+        if bundle is None:
+            return {"available": False, "service_name": service_name, "mode": "off", "spec": None}
+        return {
+            "available": True,
+            "service_name": service_name,
+            "mode": bundle["mode"],
+            "spec": bundle["spec"],
+        }
+
     # ---- Honeypot Scoped Forensic Ingestion ----
     @app.post("/api/v1/honeypot/events", dependencies=[Depends(auth.require_honeypot)])
     async def ingest_honeypot_event(ev: HoneypotEventIn) -> Dict[str, Any]:
         return await planner.process_honeypot_event(ev)
 
-    # ---- Admin Scoped Control Plane ----
-    @app.get("/api/v1/state", dependencies=[Depends(auth.require_admin)])
-    async def get_state(service_name: Optional[str] = None) -> Dict[str, Any]:
-        return await planner.get_full_state(service_name)
+    # ---- RBAC Helper Dependencies & Tamper-Evident Audit Recorder ----
+    require_secops = auth.require_role("secops", "admin")
+    require_sre = auth.require_role("sre", "admin")
 
-    @app.get("/api/v1/services", dependencies=[Depends(auth.require_admin)])
-    async def list_services() -> Dict[str, Any]:
+    async def _audit(
+        principal: AuthPrincipal,
+        action: str,
+        resource: str,
+        service_name: str = "*",
+        details: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        await asyncio.to_thread(
+            knowledge.record_audit_log,
+            actor=principal.subject,
+            role=principal.role,
+            action=action,
+            resource=resource,
+            service_name=service_name or "*",
+            details=details or {},
+        )
+
+    # ---- Admin & RBAC Scoped Control Plane ----
+    @app.get("/api/v1/state")
+    async def get_state(
+        service_name: Optional[str] = None,
+        principal: AuthPrincipal = Depends(auth.require_admin),
+    ) -> Dict[str, Any]:
+        state = await planner.get_full_state(service_name)
+        if "*" not in principal.allowed_services and principal.role != "admin":
+            allowed = set(principal.allowed_services)
+            state["services"] = {k: v for k, v in state["services"].items() if k in allowed}
+        return state
+
+    @app.get("/api/v1/services")
+    async def list_services(principal: AuthPrincipal = Depends(auth.require_admin)) -> Dict[str, Any]:
         names = sorted(set(cfg.services.keys()) | set(monitor.list_services()))
+        if "*" not in principal.allowed_services and principal.role != "admin":
+            names = [n for n in names if principal.can_access_service(n)]
         return {"services": {n: cfg.get_or_create_service(n).to_dict() for n in names}}
 
-    @app.put("/api/v1/services/{service_name}", dependencies=[Depends(auth.require_writable_admin)])
-    async def update_service_policy(service_name: str, body: ServicePolicyUpdateIn) -> Dict[str, Any]:
+    @app.put("/api/v1/services/{service_name}")
+    async def update_service_policy(
+        service_name: str,
+        body: ServicePolicyUpdateIn,
+        principal: AuthPrincipal = Depends(require_sre),
+    ) -> Dict[str, Any]:
         existing = cfg.get_or_create_service(service_name).to_dict()
         patch = body.model_dump(exclude_none=True)
         for k, v in patch.items():
@@ -491,9 +560,17 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         cfg.services[service_name] = updated_cfg
         if schema_validator.has_spec(service_name):
             schema_validator.set_mode(service_name, updated_cfg.security.schema_mode)
+            await planner.broadcast_schema_sync(service_name)
         await asyncio.to_thread(knowledge.upsert_service_config, service_name, updated_cfg.to_dict())
         if "host_match" in patch or "path_prefix" in patch:
             await orchestrator.sync_gateway_upstreams(service_name)
+        await _audit(
+            principal,
+            "SERVICE_POLICY_UPDATED",
+            f"/api/v1/services/{service_name}",
+            service_name=service_name,
+            details={"driver": updated_cfg.driver, "fields": sorted(patch.keys())},
+        )
         await planner._emit_action(
             service_name=service_name,
             pillar="performance",
@@ -508,8 +585,16 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         rules = await asyncio.to_thread(knowledge.list_rules, False, service_name, status)
         return {"rules": rules}
 
-    @app.post("/api/v1/rules", dependencies=[Depends(auth.require_writable_admin)])
-    async def create_rule(body: RuleCreateIn) -> Dict[str, Any]:
+    @app.post("/api/v1/rules")
+    async def create_rule(
+        body: RuleCreateIn,
+        principal: AuthPrincipal = Depends(require_secops),
+    ) -> Dict[str, Any]:
+        if body.service_name and not principal.can_access_service(body.service_name):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Role '{principal.role}' is not authorized to modify service '{body.service_name}'",
+            )
         safe, reason = is_redos_safe(body.pattern)
         if not safe:
             raise HTTPException(status_code=400, detail=f"Unsafe regex rejected: {reason}")
@@ -534,34 +619,69 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
             await sdk_hub.broadcast({"type": "RULE_DEPLOY", "rule": rule}, service_name=rule["service_name"])
             if redis_bus.connected:
                 await redis_bus.publish_sync_event("RULE_SYNC", {"rule": rule})
+        await _audit(
+            principal,
+            "RULE_CREATED",
+            f"/api/v1/rules/{rule['id']}",
+            service_name=rule["service_name"],
+            details={"name": rule["name"], "status": rule["status"], "action": rule["action"]},
+        )
         await dashboard_hub.broadcast({"type": "RULE_DEPLOYED", "rule": rule})
         return {"created": True, "rule": rule}
 
-    @app.post("/api/v1/rules/{rule_id}/approve", dependencies=[Depends(auth.require_writable_admin)])
-    async def approve_rule(rule_id: str) -> Dict[str, Any]:
+    @app.post("/api/v1/rules/{rule_id}/approve")
+    async def approve_rule(
+        rule_id: str,
+        principal: AuthPrincipal = Depends(require_secops),
+    ) -> Dict[str, Any]:
         updated = await planner.approve_or_promote_rule(rule_id)
         if not updated:
             raise HTTPException(status_code=404, detail="Rule not found")
+        await _audit(
+            principal,
+            "RULE_APPROVED",
+            f"/api/v1/rules/{rule_id}",
+            service_name=str(updated.get("service_name") or "*"),
+            details={"rule_id": rule_id, "status": updated.get("status")},
+        )
         return {"approved": True, "rule": updated}
 
-    @app.post("/api/v1/rules/{rule_id}/reject", dependencies=[Depends(auth.require_writable_admin)])
-    async def reject_rule(rule_id: str) -> Dict[str, Any]:
+    @app.post("/api/v1/rules/{rule_id}/reject")
+    async def reject_rule(
+        rule_id: str,
+        principal: AuthPrincipal = Depends(require_secops),
+    ) -> Dict[str, Any]:
         updated = await planner.reject_rule(rule_id)
         if not updated:
             raise HTTPException(status_code=404, detail="Rule not found")
+        await _audit(
+            principal,
+            "RULE_REJECTED",
+            f"/api/v1/rules/{rule_id}",
+            service_name=str(updated.get("service_name") or "*"),
+            details={"rule_id": rule_id},
+        )
         return {"rejected": True, "rule": updated}
 
-    @app.delete("/api/v1/rules/{rule_id}", dependencies=[Depends(auth.require_writable_admin)])
-    async def delete_rule(rule_id: str) -> Dict[str, Any]:
+    @app.delete("/api/v1/rules/{rule_id}")
+    async def delete_rule(
+        rule_id: str,
+        principal: AuthPrincipal = Depends(require_secops),
+    ) -> Dict[str, Any]:
         deleted = await asyncio.to_thread(knowledge.delete_rule, rule_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="Rule not found")
         await planner.refresh_rules()
         await sdk_hub.broadcast({"type": "RULE_REMOVE", "rule_id": rule_id})
+        await _audit(principal, "RULE_DELETED", f"/api/v1/rules/{rule_id}", details={"rule_id": rule_id})
         return {"deleted": True, "rule_id": rule_id}
 
-    @app.post("/api/v1/clients/{client_ip}/release", dependencies=[Depends(auth.require_writable_admin)])
-    async def release_client(client_ip: str, service_name: Optional[str] = None) -> Dict[str, Any]:
+    @app.post("/api/v1/clients/{client_ip}/release")
+    async def release_client(
+        client_ip: str,
+        service_name: Optional[str] = None,
+        principal: AuthPrincipal = Depends(require_secops),
+    ) -> Dict[str, Any]:
         await asyncio.to_thread(knowledge.release_trapped_client, client_ip, service_name)
         if service_name and service_name != "*":
             planner._trapped_cache.get(service_name, {}).pop(client_ip, None)
@@ -578,6 +698,13 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
                 "UNTRAP_CLIENT",
                 {"service_name": service_name or "*", "client_ip": client_ip},
             )
+        await _audit(
+            principal,
+            "CLIENT_RELEASED",
+            f"/api/v1/clients/{client_ip}/release",
+            service_name=service_name or "*",
+            details={"client_ip": client_ip},
+        )
         return {"released": True, "client_ip": client_ip}
 
     @app.get("/api/v1/honeypot/logs", dependencies=[Depends(auth.require_admin)])
@@ -585,7 +712,12 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         logs = await asyncio.to_thread(knowledge.list_honeypot_logs, limit, service_name)
         return {"logs": logs}
 
-    async def _register_openapi_spec(service_name: str, spec: Dict[str, Any], mode: Optional[str] = None) -> Dict[str, Any]:
+    async def _register_openapi_spec(
+        service_name: str,
+        spec: Dict[str, Any],
+        mode: Optional[str] = None,
+        principal: Optional[AuthPrincipal] = None,
+    ) -> Dict[str, Any]:
         if "paths" not in spec or not isinstance(spec["paths"], dict):
             raise HTTPException(status_code=400, detail="Valid OpenAPI 3.x spec with 'paths' object required")
         svc_cfg = cfg.get_or_create_service(service_name)
@@ -595,6 +727,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         await asyncio.to_thread(knowledge.upsert_honeypot_spec, service_name, spec)
         await asyncio.to_thread(knowledge.upsert_service_config, service_name, svc_cfg.to_dict())
         planner._invalidate_verdict_cache()
+        await planner.broadcast_schema_sync(service_name)
         synced = False
         try:
             async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
@@ -606,6 +739,14 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
                 synced = 200 <= r.status_code < 300
         except Exception:
             synced = False
+        if principal is not None:
+            await _audit(
+                principal,
+                "OPENAPI_SPEC_REGISTERED",
+                f"/api/v1/schemas/{service_name}",
+                service_name=service_name,
+                details={"path_count": route_count, "mode": eff_mode},
+            )
         await planner._emit_action(
             service_name=service_name,
             pillar="security",
@@ -620,16 +761,28 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
             "schema_mode": eff_mode,
         }
 
-    @app.post("/api/v1/honeypot/specs/{service_name}", dependencies=[Depends(auth.require_writable_admin)])
-    async def upload_honeypot_spec(service_name: str, body: HoneypotSpecUploadIn) -> Dict[str, Any]:
-        return await _register_openapi_spec(service_name, body.spec, body.mode)
+    @app.post("/api/v1/honeypot/specs/{service_name}")
+    async def upload_honeypot_spec(
+        service_name: str,
+        body: HoneypotSpecUploadIn,
+        principal: AuthPrincipal = Depends(require_secops),
+    ) -> Dict[str, Any]:
+        return await _register_openapi_spec(service_name, body.spec, body.mode, principal)
 
-    @app.post("/api/v1/schemas/{service_name}", dependencies=[Depends(auth.require_writable_admin)])
-    async def upload_openapi_schema(service_name: str, body: HoneypotSpecUploadIn) -> Dict[str, Any]:
-        return await _register_openapi_spec(service_name, body.spec, body.mode)
+    @app.post("/api/v1/schemas/{service_name}")
+    async def upload_openapi_schema(
+        service_name: str,
+        body: HoneypotSpecUploadIn,
+        principal: AuthPrincipal = Depends(require_secops),
+    ) -> Dict[str, Any]:
+        return await _register_openapi_spec(service_name, body.spec, body.mode, principal)
 
-    @app.put("/api/v1/schemas/{service_name}/mode", dependencies=[Depends(auth.require_writable_admin)])
-    async def set_schema_mode(service_name: str, body: SchemaModeUpdateIn) -> Dict[str, Any]:
+    @app.put("/api/v1/schemas/{service_name}/mode")
+    async def set_schema_mode(
+        service_name: str,
+        body: SchemaModeUpdateIn,
+        principal: AuthPrincipal = Depends(require_secops),
+    ) -> Dict[str, Any]:
         try:
             eff_mode = schema_validator.set_mode(service_name, body.mode)
         except ValueError as exc:
@@ -638,7 +791,29 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         svc_cfg.security.schema_mode = eff_mode
         await asyncio.to_thread(knowledge.upsert_service_config, service_name, svc_cfg.to_dict())
         planner._invalidate_verdict_cache()
+        await planner.broadcast_schema_sync(service_name)
+        await _audit(
+            principal,
+            "SCHEMA_MODE_UPDATED",
+            f"/api/v1/schemas/{service_name}/mode",
+            service_name=service_name,
+            details={"mode": eff_mode},
+        )
         return {"updated": True, "service_name": service_name, "mode": eff_mode}
+
+    @app.get("/api/v1/audit/logs", dependencies=[Depends(auth.require_admin)])
+    async def get_audit_logs(
+        limit: int = 100,
+        service_name: Optional[str] = None,
+        actor: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        logs = await asyncio.to_thread(knowledge.list_audit_logs, limit, service_name, actor)
+        chain = await asyncio.to_thread(knowledge.verify_audit_chain)
+        return {"logs": logs, "chain": chain}
+
+    @app.get("/api/v1/audit/verify", dependencies=[Depends(auth.require_admin)])
+    async def verify_audit_logs() -> Dict[str, Any]:
+        return await asyncio.to_thread(knowledge.verify_audit_chain)
 
     @app.get("/api/v1/schemas", dependencies=[Depends(auth.require_admin)])
     async def list_schemas(limit: int = 50, service_name: Optional[str] = None) -> Dict[str, Any]:
@@ -664,18 +839,26 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
     async def get_llm_status() -> Dict[str, Any]:
         return llm_advisor.status()
 
-    @app.post("/api/v1/incidents/{incident_id}/postmortem", dependencies=[Depends(auth.require_writable_admin)])
-    async def generate_incident_postmortem(incident_id: int) -> Dict[str, Any]:
+    @app.post("/api/v1/incidents/{incident_id}/postmortem")
+    async def generate_incident_postmortem(
+        incident_id: int,
+        principal: AuthPrincipal = Depends(require_secops),
+    ) -> Dict[str, Any]:
         res = await planner.generate_incident_postmortem(incident_id)
         if res is None:
             raise HTTPException(status_code=404, detail="Incident not found")
+        await _audit(principal, "INCIDENT_POSTMORTEM", f"/api/v1/incidents/{incident_id}/postmortem")
         return res
 
-    @app.post("/api/v1/incidents/{incident_id}/suggest-rule", dependencies=[Depends(auth.require_writable_admin)])
-    async def suggest_incident_rule(incident_id: int) -> Dict[str, Any]:
+    @app.post("/api/v1/incidents/{incident_id}/suggest-rule")
+    async def suggest_incident_rule(
+        incident_id: int,
+        principal: AuthPrincipal = Depends(require_secops),
+    ) -> Dict[str, Any]:
         res = await planner.suggest_incident_rule(incident_id)
         if res is None:
             raise HTTPException(status_code=404, detail="Incident not found")
+        await _audit(principal, "INCIDENT_RULE_SUGGESTED", f"/api/v1/incidents/{incident_id}/suggest-rule")
         return res
 
     @app.post("/api/v1/sandbox/probe", dependencies=[Depends(auth.require_admin)])
@@ -752,8 +935,12 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         )
         return model.get_status()
 
-    @app.post("/api/v1/ml/{service_name}/retrain", dependencies=[Depends(auth.require_writable_admin)])
-    async def retrain_service_ml(service_name: str, mode: Optional[str] = None) -> Dict[str, Any]:
+    @app.post("/api/v1/ml/{service_name}/retrain")
+    async def retrain_service_ml(
+        service_name: str,
+        mode: Optional[str] = None,
+        principal: AuthPrincipal = Depends(require_secops),
+    ) -> Dict[str, Any]:
         svc_cfg = cfg.get_or_create_service(service_name)
         try:
             meta = await asyncio.to_thread(
@@ -765,6 +952,14 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await planner.broadcast_ml_snapshot(service_name)
+        await _audit(
+            principal,
+            "ML_RETRAINED",
+            f"/api/v1/ml/{service_name}/retrain",
+            service_name=service_name,
+            details={"training_samples": meta.get("training_samples"), "mode": meta.get("mode")},
+        )
         await planner._emit_action(
             service_name=service_name,
             pillar="security",
@@ -776,6 +971,22 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         return {"retrained": True, "metadata": meta}
 
     # ---- Authenticated WebSockets ----
+    async def _push_initial_layer2_ws(ws: WebSocket, svc_name: str) -> None:
+        snap = await asyncio.to_thread(ml_manager.export_service_snapshot, svc_name)
+        if snap is not None:
+            await sdk_hub.send_to(ws, {"type": "ML_MODEL_SYNC", "service_name": svc_name, "snapshot": snap})
+        bundle = schema_validator.get_spec(svc_name)
+        if bundle is not None:
+            await sdk_hub.send_to(
+                ws,
+                {
+                    "type": "SCHEMA_SYNC",
+                    "service_name": svc_name,
+                    "mode": bundle["mode"],
+                    "spec": bundle["spec"],
+                },
+            )
+
     @app.websocket("/ws/sdk")
     async def ws_sdk(ws: WebSocket) -> None:
         if not auth.authenticate_ws_sdk(ws):
@@ -786,6 +997,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         try:
             policy = await asyncio.to_thread(planner.build_sdk_policy, initial_svc)
             await sdk_hub.send_to(ws, {"type": "POLICY_SYNC", "policy": policy})
+            await _push_initial_layer2_ws(ws, initial_svc)
             while True:
                 raw = await ws.receive_text()
                 try:
@@ -798,6 +1010,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
                     initial_svc = svc_name
                     policy = await asyncio.to_thread(planner.build_sdk_policy, svc_name)
                     await sdk_hub.send_to(ws, {"type": "POLICY_SYNC", "policy": policy})
+                    await _push_initial_layer2_ws(ws, svc_name)
                 if msg.get("metrics") and msg.get("replica_id"):
                     monitor.record_host_metrics(svc_name, msg["replica_id"], msg["metrics"])
                     orchestrator.register_heartbeat_replica(svc_name, msg["replica_id"], msg["metrics"])

@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import {
   Activity,
   Cpu,
+  FileCheck2,
   HeartPulse,
   KeyRound,
   LogOut,
@@ -23,7 +24,7 @@ import {
   YAxis,
 } from 'recharts';
 import { RadialGauge } from './components/RadialGauge';
-import { AutonomousAction, FullEngineState, TrafficEvent } from './types';
+import { AuthPrincipalInfo, AutonomousAction, FullEngineState, TrafficEvent } from './types';
 
 const SecurityPanel = lazy(() =>
   import('./components/SecurityPanel').then((m) => ({ default: m.SecurityPanel }))
@@ -34,8 +35,11 @@ const InfraPanel = lazy(() =>
 const PerformancePanel = lazy(() =>
   import('./components/PerformancePanel').then((m) => ({ default: m.PerformancePanel }))
 );
+const AuditPanel = lazy(() =>
+  import('./components/AuditPanel').then((m) => ({ default: m.AuditPanel }))
+);
 
-type TabKey = 'warroom' | 'security' | 'infra' | 'performance';
+type TabKey = 'warroom' | 'security' | 'infra' | 'performance' | 'audit';
 type TrafficFilter = 'ALL' | 'NORMAL' | 'THREAT' | 'OPTIMIZED';
 
 const API_BASE = (import.meta.env.VITE_ENGINE_API_URL as string | undefined) || '';
@@ -105,6 +109,7 @@ export default function App() {
 
   const [selectedService, setSelectedService] = useState<string>('*');
   const [state, setState] = useState<FullEngineState | null>(null);
+  const [principal, setPrincipal] = useState<AuthPrincipalInfo | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [activeTab, setActiveTab] = useState<TabKey>('warroom');
   const [trafficFilter, setTrafficFilter] = useState<TrafficFilter>('ALL');
@@ -142,6 +147,7 @@ export default function App() {
   const logout = useCallback(() => {
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
     setToken('');
+    setPrincipal(null);
     setState(null);
     setWsConnected(false);
     wsRef.current?.close();
@@ -173,6 +179,16 @@ export default function App() {
       // Handled via authFetch / WS reconnect
     }
   }, [token, selectedService, authFetch]);
+
+  useEffect(() => {
+    if (!token) return;
+    authFetch('/api/v1/auth/me')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) setPrincipal(d);
+      })
+      .catch(() => {});
+  }, [token, authFetch]);
 
   useEffect(() => {
     if (!token) return;
@@ -263,17 +279,34 @@ export default function App() {
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!apiKeyInput.trim()) return;
+    const cred = apiKeyInput.trim();
+    if (!cred) return;
     setLoggingIn(true);
     setLoginError('');
     try {
+      // Support direct OIDC / Bearer JWT sign-in (header.payload.sig) in addition to Admin/RBAC API keys
+      if (cred.split('.').length === 3) {
+        const meResp = await fetch(`${API_BASE}/api/v1/auth/me`, {
+          headers: { Authorization: `Bearer ${cred}` },
+        });
+        if (!meResp.ok) {
+          setLoginError('Invalid or expired OIDC / JWT Bearer token.');
+          return;
+        }
+        const meData = await meResp.json();
+        sessionStorage.setItem(TOKEN_STORAGE_KEY, cred);
+        setPrincipal(meData);
+        setToken(cred);
+        setApiKeyInput('');
+        return;
+      }
       const resp = await fetch(`${API_BASE}/api/v1/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ api_key: apiKeyInput.trim() }),
+        body: JSON.stringify({ api_key: cred }),
       });
       if (!resp.ok) {
-        setLoginError('Invalid AEGIS_ADMIN_API_KEY.');
+        setLoginError('Invalid Admin or RBAC API key.');
         return;
       }
       const data = await resp.json();
@@ -386,8 +419,14 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-bold tracking-tight text-white">AegisOS</h1>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-                  v6.0 WAR ROOM
+                  v7.0 WAR ROOM
                 </span>
+                {principal && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold uppercase bg-violet-500/15 text-violet-300 border border-violet-500/35">
+                    {principal.role}
+                    {principal.auth_method === 'oidc' ? ' • OIDC' : ''}
+                  </span>
+                )}
                 {state?.engine.readonly_demo && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                     READ-ONLY SANDBOX
@@ -467,6 +506,11 @@ export default function App() {
               icon: HeartPulse,
             },
             { key: 'performance', label: 'Performance, DB Health & ML', icon: Cpu },
+            {
+              key: 'audit',
+              label: `Audit Trail & RBAC (${state?.audit_logs?.length ?? 0})`,
+              icon: FileCheck2,
+            },
           ].map(({ key, label, icon: Icon }) => (
             <button
               key={key}
@@ -624,6 +668,23 @@ export default function App() {
               }
             }}
           />
+          </Suspense>
+        ) : activeTab === 'audit' ? (
+          <Suspense
+            fallback={
+              <div className="py-16 text-center text-xs text-slate-400 font-mono">Loading Audit Trail &amp; RBAC...</div>
+            }
+          >
+            <AuditPanel
+              logs={state.audit_logs || []}
+              chain={state.audit_chain}
+              principal={principal}
+              oidcEnabled={Boolean(state.engine.oidc_enabled || principal?.oidc_enabled)}
+              onVerifyChain={async () => {
+                const r = await authFetch('/api/v1/audit/verify');
+                return r.ok ? r.json() : null;
+              }}
+            />
           </Suspense>
         ) : (
           <>
@@ -839,6 +900,16 @@ export default function App() {
                             <span className="text-slate-100 truncate">{ev.path}{ev.query_string ? `?${ev.query_string}` : ''}</span>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
+                            {ev.paranoia_level && ev.paranoia_level > 1 && (
+                              <span className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 border border-violet-500/40 text-[10px]">
+                                PL{ev.paranoia_level}
+                              </span>
+                            )}
+                            {ev.ja4 && (
+                              <span className="hidden xl:inline text-[10px] text-slate-500" title={`JA4: ${ev.ja4}`}>
+                                {ev.ja4.slice(0, 10)}
+                              </span>
+                            )}
                             <span className="text-slate-400 hidden sm:inline">{ev.client_ip}</span>
                             <span className="text-cyan-300 w-14 text-right">{ev.latency_ms.toFixed(1)}ms</span>
                             <span className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${style.badge}`}>

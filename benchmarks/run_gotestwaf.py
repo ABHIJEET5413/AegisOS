@@ -126,7 +126,7 @@ def _extract_gotestwaf_markdown(raw_stdout: str, report_json_path: Path | None) 
     lines: List[str] = [
         "## 5. External Open-Source WAF Benchmark (`wallarm/gotestwaf` — Unmodified Full-Protocol Live Output)",
         "",
-        "> Executed live against **AegisOS v6.0** (**Go Edge Gateway `gateway-go`** with embedded **Coraza WAF v3 + Official OWASP CRS v4 (PL1)**, RFC HTTP method hygiene, HTTP/2 `h2c`, and dual-window 128 KB head / 16 KB tail peek -> Authenticated Engine v6.0 in per-payload `block` mode -> Multi-Protocol REST + GraphQL + gRPC target).",
+        "> Executed live against **AegisOS v7.0** (**Go Edge Gateway `gateway-go`** with embedded **Coraza WAF v3 + Official OWASP CRS v4 (PL1)**, In-Process Go Layer-2, JA4/JA4H fingerprinting, RFC HTTP method hygiene, HTTP/2 `h2c`, and dual-window 128 KB head / 16 KB tail peek -> Authenticated Engine v7.0 in per-payload `block` mode -> Multi-Protocol REST + GraphQL + gRPC target).",
         "",
     ]
 
@@ -205,7 +205,7 @@ def main() -> int:
         )
         procs: List[subprocess.Popen[Any]] = []
         try:
-            print(f"[gotestwaf] Starting AegisOS Engine v6.0 on :{eng_port}...", flush=True)
+            print(f"[gotestwaf] Starting AegisOS Engine v7.0 on :{eng_port}...", flush=True)
             p_eng = subprocess.Popen(
                 [sys.executable, str(ENGINE_ROOT / "main.py")],
                 cwd=str(ENGINE_ROOT),
@@ -252,7 +252,7 @@ def main() -> int:
                     }
                 ]
             )
-            print(f"[gotestwaf] Starting AegisOS Go Edge Gateway v6.0 (Coraza CRS v4 PL1) on 0.0.0.0:{gw_port}...", flush=True)
+            print(f"[gotestwaf] Starting AegisOS Go Edge Gateway v7.0 (Adaptive Coraza CRS v4 + In-Process Go L2) on 0.0.0.0:{gw_port}...", flush=True)
             p_gw = subprocess.Popen(
                 [str(gw_bin)],
                 env=_clean_env(
@@ -268,7 +268,13 @@ def main() -> int:
                         "GATEWAY_INLINE_PROTECT": "true",
                         "AEGIS_CRS_ENABLED": "true",
                         "AEGIS_CRS_PARANOIA_LEVEL": "1",
+                        # GoTestWAF replays all 681 attacks AND all 141 false-pos texts from a single container IP,
+                        # so stateless PL1 is tested here (just like default_action=block instead of IP trapping);
+                        # stateful Adaptive PL1->PL2/PL3 escalation is evaluated separately in run_unseen_eval.py.
+                        "AEGIS_CRS_ADAPTIVE_PL": "false",
                         "AEGIS_CRS_ANOMALY_THRESHOLD": "5",
+                        "AEGIS_IN_PROCESS_L2": "true",
+                        "AEGIS_BOLA_ENABLED": "false",
                         "AEGIS_CRS_ACTION": "block",
                         "AEGIS_FAIL_MODE": "open",
                         "AEGIS_ENABLE_H2C": "true",
@@ -298,7 +304,7 @@ def main() -> int:
                 f"--url=http://host.docker.internal:{gw_port}",
                 f"--graphqlURL=http://host.docker.internal:{gw_port}/graphql",
                 f"--grpcPort={gw_port}",
-                "--wafName=AegisOS-v6.0-Go-Edge-Coraza",
+                "--wafName=AegisOS-v7.0-Go-Edge-Coraza",
                 "--noEmailReport",
                 "--reportFormat=json",
                 "--reportName=gotestwaf-report",

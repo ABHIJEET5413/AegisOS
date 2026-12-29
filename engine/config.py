@@ -248,6 +248,14 @@ class EngineConfig:
     jwt_secret: str = ""
     jwt_ttl_seconds: int = 28800
 
+    # v7.0 Multi-Tenant RBAC & Opt-In OIDC/JWKS SSO (disabled by default, zero paid IdP required)
+    rbac_keys: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    oidc_issuer: str = ""
+    oidc_jwks_url: str = ""
+    oidc_audience: str = ""
+    oidc_role_claim: str = "role"
+    oidc_services_claim: str = "allowed_services"
+
     # CORS & service mesh URLs
     cors_origins: List[str] = field(default_factory=lambda: ["http://localhost:3001"])
     honeypot_url: str = "http://honeypot:5000"
@@ -352,6 +360,38 @@ def _parse_str_list(raw: Any) -> List[str]:
     return []
 
 
+def _parse_rbac_keys(raw_env: str, yaml_keys: Any) -> Dict[str, Dict[str, Any]]:
+    import json as _json
+
+    out: Dict[str, Dict[str, Any]] = {}
+    if isinstance(yaml_keys, dict):
+        for k, v in yaml_keys.items():
+            if k and isinstance(v, dict):
+                out[str(k)] = dict(v)
+    if raw_env and raw_env.strip():
+        try:
+            parsed = _json.loads(raw_env)
+            if isinstance(parsed, dict):
+                for k, v in parsed.items():
+                    if k and isinstance(v, dict):
+                        out[str(k)] = dict(v)
+        except Exception:
+            pass
+    for env_key, role_name in (
+        ("AEGIS_VIEWER_API_KEY", "viewer"),
+        ("AEGIS_SECOPS_API_KEY", "secops"),
+        ("AEGIS_SRE_API_KEY", "sre"),
+    ):
+        val = os.getenv(env_key, "").strip()
+        if val:
+            out[val] = {
+                "role": role_name,
+                "subject": f"key-{role_name}",
+                "allowed_services": _parse_str_list(os.getenv(f"{env_key}_SERVICES", "*")) or ["*"],
+            }
+    return out
+
+
 def load_config(config_file: Optional[str] = None) -> EngineConfig:
     yaml_data: Dict[str, Any] = {}
     cfg_path_str = config_file or os.getenv("AEGIS_CONFIG_FILE", "")
@@ -383,6 +423,15 @@ def load_config(config_file: Optional[str] = None) -> EngineConfig:
         gateway_control_token=os.getenv("AEGIS_GATEWAY_CONTROL_TOKEN", ""),
         jwt_secret=os.getenv("AEGIS_JWT_SECRET", ""),
         jwt_ttl_seconds=int(os.getenv("AEGIS_JWT_TTL_SECONDS", str(sec_cfg.get("jwt_ttl_seconds", 28800)))),
+        rbac_keys=_parse_rbac_keys(os.getenv("AEGIS_RBAC_KEYS", ""), sec_cfg.get("rbac_keys")),
+        oidc_issuer=os.getenv("AEGIS_OIDC_ISSUER", str(sec_cfg.get("oidc_issuer", ""))).strip(),
+        oidc_jwks_url=os.getenv("AEGIS_OIDC_JWKS_URL", str(sec_cfg.get("oidc_jwks_url", ""))).strip(),
+        oidc_audience=os.getenv("AEGIS_OIDC_AUDIENCE", str(sec_cfg.get("oidc_audience", ""))).strip(),
+        oidc_role_claim=os.getenv("AEGIS_OIDC_ROLE_CLAIM", str(sec_cfg.get("oidc_role_claim", "role"))).strip() or "role",
+        oidc_services_claim=os.getenv(
+            "AEGIS_OIDC_SERVICES_CLAIM", str(sec_cfg.get("oidc_services_claim", "allowed_services"))
+        ).strip()
+        or "allowed_services",
         cors_origins=_parse_cors_origins(cors_raw),
         honeypot_url=os.getenv("AEGIS_HONEYPOT_URL", "http://honeypot:5000").rstrip("/"),
         gateway_control_url=os.getenv("GATEWAY_CONTROL_URL", "http://127.0.0.1:8081").rstrip("/"),

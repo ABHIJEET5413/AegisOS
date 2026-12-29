@@ -7,6 +7,7 @@ on:
       - "website/**"
       - "docs/**"
       - "benchmarks/gotestwaf_scorecard.md"
+      - "benchmarks/unseen_scorecard.md"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
@@ -33,6 +34,7 @@ jobs:
       - name: Verify SEO artifacts
         run: |
           test -f website/dist/index.html
+          test -f website/dist/playground/index.html
           test -f website/dist/sitemap.xml
           test -f website/dist/robots.txt
           grep -q "application/ld+json" website/dist/index.html

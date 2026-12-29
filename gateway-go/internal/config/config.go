@@ -71,10 +71,19 @@ type Config struct {
 	// Embedded Coraza + OWASP CRS v4 options
 	CRSEnabled          bool
 	CRSParanoiaLevel    int
+	CRSAdaptivePL       bool
+	CRSMaxAdaptivePL    int
+	CRSEscalationTTL    time.Duration
 	CRSAnomalyThreshold int
 	CRSAction           string // block | honeypot | monitor
 	CRSExtraRules       string
 	AllowedMethods      []string
+	// v7.0 In-Process Layer-2 (Pure ML, OpenAPI, BOLA) & JA4/JA4H Fingerprinting
+	InProcessLayer2 bool
+	BOLAEnabled     bool
+	BOLAAction      string
+	JA4AllowList    []string
+	JA4DenyList     []string
 	// Deterministic fail-mode on Engine timeout (open | closed)
 	FailMode string
 	// Testing toggle
@@ -196,10 +205,18 @@ func LoadFromEnv() (Config, error) {
 		HTTP3Enabled:        envBool("AEGIS_HTTP3_ENABLED", false),
 		CRSEnabled:          envBool("AEGIS_CRS_ENABLED", true),
 		CRSParanoiaLevel:    envInt("AEGIS_CRS_PARANOIA_LEVEL", 1),
+		CRSAdaptivePL:       envBool("AEGIS_CRS_ADAPTIVE_PL", true),
+		CRSMaxAdaptivePL:    envInt("AEGIS_CRS_MAX_ADAPTIVE_PL", 3),
+		CRSEscalationTTL:    time.Duration(envInt("AEGIS_CRS_ESCALATION_TTL_SEC", 300)) * time.Second,
 		CRSAnomalyThreshold: envInt("AEGIS_CRS_ANOMALY_THRESHOLD", 5),
 		CRSAction:           strings.ToLower(envOr("AEGIS_CRS_ACTION", "block")),
 		CRSExtraRules:       strings.TrimSpace(os.Getenv("AEGIS_CRS_EXTRA_RULES")),
 		AllowedMethods:      splitCSV(os.Getenv("AEGIS_ALLOWED_METHODS")),
+		InProcessLayer2:     envBool("AEGIS_INPROCESS_LAYER2", true),
+		BOLAEnabled:         envBool("AEGIS_BOLA_ENABLED", true),
+		BOLAAction:          strings.ToLower(envOr("AEGIS_BOLA_ACTION", "rate_limit")),
+		JA4AllowList:        splitCSV(os.Getenv("AEGIS_JA4_ALLOWLIST")),
+		JA4DenyList:         splitCSV(os.Getenv("AEGIS_JA4_DENYLIST")),
 		FailMode:            strings.ToLower(envOr("AEGIS_FAIL_MODE", "open")),
 	}
 
@@ -272,6 +289,18 @@ func (c *Config) NormalizeAndValidate() error {
 	}
 	if c.CRSParanoiaLevel > 4 {
 		c.CRSParanoiaLevel = 4
+	}
+	if c.CRSMaxAdaptivePL < 2 {
+		c.CRSMaxAdaptivePL = 3
+	}
+	if c.CRSMaxAdaptivePL > 4 {
+		c.CRSMaxAdaptivePL = 4
+	}
+	if c.CRSEscalationTTL <= 0 {
+		c.CRSEscalationTTL = 300 * time.Second
+	}
+	if c.BOLAAction == "" {
+		c.BOLAAction = "rate_limit"
 	}
 	if c.CRSAnomalyThreshold <= 0 {
 		c.CRSAnomalyThreshold = 5

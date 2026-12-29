@@ -15,6 +15,9 @@ export interface TrafficEvent {
   threat_score?: number;
   ml_score?: number;
   replica_id?: string;
+  paranoia_level?: number;
+  ja4?: string;
+  ja4h?: string;
   timestamp: number;
 }
 
@@ -309,6 +312,35 @@ export interface RegisteredSchemaSummary {
   route_count: number;
 }
 
+export interface AuditLogEntry {
+  id: number;
+  timestamp: number;
+  actor: string;
+  role: string;
+  action: string;
+  resource: string;
+  service_name: string;
+  details: Record<string, unknown>;
+  prev_hash: string;
+  entry_hash: string;
+}
+
+export interface AuditChainStatus {
+  valid: boolean;
+  checked_entries: number;
+  first_tampered_id: number | null;
+  head_hash: string;
+  reason: string;
+}
+
+export interface AuthPrincipalInfo {
+  subject: string;
+  role: 'viewer' | 'secops' | 'sre' | 'admin' | string;
+  allowed_services: string[];
+  auth_method: string;
+  oidc_enabled?: boolean;
+}
+
 export interface FullEngineState {
   engine: {
     status: string;
@@ -323,6 +355,8 @@ export interface FullEngineState {
     honeypot_url: string;
     readonly_demo?: boolean;
     federated_export_enabled?: boolean;
+    oidc_enabled?: boolean;
+    rbac_roles?: string[];
     llm_advisor?: LlmAdvisorStatus;
     schemas?: Record<string, { mode: string; route_count: number }>;
   };
@@ -363,4 +397,6 @@ export interface FullEngineState {
   db_health: DbHealthSummary;
   ml_models: Record<string, MlModelStatus>;
   rate_limits: RateLimitEntry[];
+  audit_logs?: AuditLogEntry[];
+  audit_chain?: AuditChainStatus;
 }

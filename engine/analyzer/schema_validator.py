@@ -365,6 +365,17 @@ class OpenAPISchemaValidator:
     def has_spec(self, service_name: str) -> bool:
         return (service_name or "default") in self._compiled
 
+    def get_spec(self, service_name: str) -> Optional[Dict[str, Any]]:
+        svc = service_name or "default"
+        spec = self._specs.get(svc)
+        if spec is None:
+            return None
+        return {
+            "service_name": svc,
+            "mode": self._modes.get(svc, "monitor"),
+            "spec": spec,
+        }
+
     def list_services(self) -> Dict[str, Dict[str, Any]]:
         out: Dict[str, Dict[str, Any]] = {}
         for svc, routes in self._compiled.items():

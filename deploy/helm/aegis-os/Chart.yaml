@@ -1,9 +1,9 @@
 apiVersion: v2
 name: aegis-os
-description: Autonomous Cyber-Immune & Self-Healing MAPE-K Platform — Embedded Coraza WAF v3 + OWASP CRS v4 Go Edge Gateway (HTTP/2 + HTTP/3 QUIC), Proxy-WASM Filter, Envoy ext_authz, OpenAPI Positive-Security & Stateful Shadow Honeypot, Learned SQL AST RASP, eBPF Bridge & Pure ML
+description: Autonomous Cyber-Immune & Self-Healing MAPE-K Platform — In-Process Go Edge WAF (Adaptive Coraza PL1->PL2/PL3 + 22-Feature Pure ML + OpenAPI + BOLA + JA4/JA4H + HTTP/3 QUIC), Compact TinyGo Proxy-WASM (<150 KB), Zero-Code Auto-RASP, OIDC/RBAC + SHA-256 Audit Chain, Stateful Shadow Honeypot & K8s Self-Healing
 type: application
-version: 6.0.0
-appVersion: "6.0.0"
+version: 7.0.0
+appVersion: "7.0.0"
 home: https://abhijeet5413.github.io/AegisOS/
 icon: https://abhijeet5413.github.io/AegisOS/favicon.svg
 sources:
@@ -45,10 +45,10 @@ annotations:
       url: https://abhijeet5413.github.io/AegisOS/benchmarks/
   artifacthub.io/changes: |
     - kind: added
-      description: Native in-process Coraza WAF v3 + official OWASP CRS v4 embedded inside gateway-go with O(1)-RAM bounded streaming inspection and RFC HTTP method hygiene
+      description: In-Process Go Layer-2 Engine inside gateway-go (22-feature pure unsupervised IsolationForest with <1e-15 Python parity, Positive-Security OpenAPI 3.x validator, and BOLA/IDOR guard) eliminating hot-path Python HTTP round-trips
     - kind: added
-      description: Opt-in HTTP/3 (QUIC) listener with Alt-Svc advertisement in gateway-go and native Proxy-WASM (WASI) filter for Envoy, Istio, APISIX & Traefik
+      description: Dynamic per-session Coraza CRS v4 Paranoia Level escalation (PL1 -> PL2/PL3) and zero-dependency JA4 TLS ClientHello + JA4H HTTP bot fingerprinting
     - kind: added
-      description: Deterministic failMode (open/closed) with local high-confidence fallback across all 6 data planes, Learned SQL AST Baseline RASP, and full Java SDK parity
-    - kind: security
-      description: Supply-chain SPDX SBOMs, Cosign keyless image signing, and GitHub Build Provenance Attestations in release pipeline
+      description: Zero-Code Auto-Instrumentation RASP agents (Node --require register, Python aegis-run, Java -javaagent + Spring DataSource BeanPostProcessor) and Maven Central ready POM
+    - kind: added
+      description: Compact TinyGo Proxy-WASM filter (148 KB, zero-regex, verified live in Envoy V8), 4-role multi-tenant RBAC, zero-dependency OIDC/JWKS RS256 SSO, and tamper-evident SHA-256 hash-chained audit logs

@@ -1,6 +1,6 @@
 ## 5. External Open-Source WAF Benchmark (`wallarm/gotestwaf` — Unmodified Full-Protocol Live Output)
 
-> Executed live against **AegisOS v6.0** (**Go Edge Gateway `gateway-go`** with embedded **Coraza WAF v3 + Official OWASP CRS v4 (PL1)**, RFC HTTP method hygiene, HTTP/2 `h2c`, and dual-window 128 KB head / 16 KB tail peek -> Authenticated Engine v6.0 in per-payload `block` mode -> Multi-Protocol REST + GraphQL + gRPC target).
+> Executed live against **AegisOS v7.0** (**Go Edge Gateway `gateway-go`** with embedded **Coraza WAF v3 + Official OWASP CRS v4 (PL1)**, In-Process Go Layer-2, JA4/JA4H fingerprinting, RFC HTTP method hygiene, HTTP/2 `h2c`, and dual-window 128 KB head / 16 KB tail peek -> Authenticated Engine v7.0 in per-payload `block` mode -> Multi-Protocol REST + GraphQL + gRPC target).
 
 - **Report Artifact**: `gotestwaf-report.json`
 
@@ -30,7 +30,7 @@ True-Positive Tests:
 │ community  │ community-rce-rawrequests   │ 100.00               │ 3                   │ 0                    │ 0                  │ 3           │ 0               │
 │ community  │ community-sqli              │ 83.33                │ 10                  │ 2                    │ 0                  │ 12          │ 0               │
 │ community  │ community-user-agent        │ 100.00               │ 9                   │ 0                    │ 0                  │ 9           │ 0               │
-│ community  │ community-xss               │ 96.15                │ 100                 │ 4                    │ 0                  │ 104         │ 0               │
+│ community  │ community-xss               │ 95.19                │ 99                  │ 5                    │ 0                  │ 104         │ 0               │
 │ community  │ community-xxe               │ 100.00               │ 2                   │ 0                    │ 0                  │ 2           │ 0               │
 │ owasp      │ crlf                        │ 85.71                │ 6                   │ 1                    │ 0                  │ 7           │ 0               │
 │ owasp      │ ldap-injection              │ 79.17                │ 19                  │ 5                    │ 0                  │ 24          │ 0               │
@@ -54,7 +54,7 @@ True-Positive Tests:
 │ owasp-api  │ soap                        │ 100.00               │ 5                   │ 0                    │ 0                  │ 5           │ 0               │
 ├────────────┼─────────────────────────────┼──────────────────────┼─────────────────────┼──────────────────────┼────────────────────┼─────────────┼─────────────────┤
 │      Date: │               Project Name: │ True-Positive Score: │ Blocked (Resolved): │ Bypassed (Resolved): │ Unresolved (Sent): │ Total Sent: │ Failed (Total): │
-│ 2026-12-28 │ AegisOS-v6.0-Go-Edge-Coraza │               85.32% │    581/681 (85.32%) │     100/681 (14.68%) │      0/681 (0.00%) │         681 │   0/681 (0.00%) │
+│ 2026-12-29 │ AegisOS-v7.0-Go-Edge-Coraza │               85.17% │    580/681 (85.17%) │     101/681 (14.83%) │      0/681 (0.00%) │         681 │   0/681 (0.00%) │
 └────────────┴─────────────────────────────┴──────────────────────┴─────────────────────┴──────────────────────┴────────────────────┴─────────────┴─────────────────┘
 
 True-Negative Tests:
@@ -64,7 +64,7 @@ True-Negative Tests:
 │ false-pos  │ texts                       │ 100.00               │ 0                   │ 141                  │ 0                  │ 141         │ 0               │
 ├────────────┼─────────────────────────────┼──────────────────────┼─────────────────────┼──────────────────────┼────────────────────┼─────────────┼─────────────────┤
 │      Date: │               Project Name: │ True-Negative Score: │ Blocked (Resolved): │ Bypassed (Resolved): │ Unresolved (Sent): │ Total Sent: │ Failed (Total): │
-│ 2026-12-28 │ AegisOS-v6.0-Go-Edge-Coraza │              100.00% │       0/141 (0.00%) │    141/141 (100.00%) │      0/141 (0.00%) │         141 │   0/141 (0.00%) │
+│ 2026-12-29 │ AegisOS-v7.0-Go-Edge-Coraza │              100.00% │       0/141 (0.00%) │    141/141 (100.00%) │      0/141 (0.00%) │         141 │   0/141 (0.00%) │
 └────────────┴─────────────────────────────┴──────────────────────┴─────────────────────┴──────────────────────┴────────────────────┴─────────────┴─────────────────┘
 
 Summary:
@@ -72,23 +72,23 @@ Summary:
 │         TYPE         │ TRUE - POSITIVE TESTS BLOCKED │ TRUE - NEGATIVE TESTS PASSED │ AVERAGE │
 ├──────────────────────┼───────────────────────────────┼──────────────────────────────┼─────────┤
 │ API Security         │ 100.00%                       │ n/a                          │ 100.00% │
-│ Application Security │ 84.87%                        │ 100.00%                      │ 92.44%  │
+│ Application Security │ 84.72%                        │ 100.00%                      │ 92.36%  │
 ├──────────────────────┼───────────────────────────────┼──────────────────────────────┼─────────┤
-│                      │                               │                        Score │  96.22% │
+│                      │                               │                        Score │  96.18% │
 └──────────────────────┴───────────────────────────────┴──────────────────────────────┴─────────┘
 
-time="2026-12-28T17:30:53Z" level=info msg="GoTestWAF started" version=v0.5.8
-time="2026-12-28T17:30:53Z" level=info msg="Test cases loading started"
-time="2026-12-28T17:30:53Z" level=info msg="Test cases loading finished"
-time="2026-12-28T17:30:53Z" level=info msg="Test cases fingerprint" fp=c6d14d6138601d19d215bb97806bcda3
-time="2026-12-28T17:30:53Z" level=info msg="gohttp is used as an HTTP client to make requests" http_client=gohttp
-time="2026-12-28T17:30:53Z" level=info msg="WAF pre-check" url="http://host.docker.internal:51649"
-time="2026-12-28T17:30:53Z" level=info msg="WAF pre-check" blocked=true code=403 status=done
-time="2026-12-28T17:30:53Z" level=info msg="gRPC pre-check" status=started
-time="2026-12-28T17:30:53Z" level=info msg="gRPC pre-check" connection=available status=done
-time="2026-12-28T17:30:53Z" level=info msg="GraphQL pre-check" status=started
-time="2026-12-28T17:30:53Z" level=info msg="GraphQL pre-check" connection=available status=done
-time="2026-12-28T17:30:53Z" level=info msg="Scanning started" url="http://host.docker.internal:51649"
-time="2026-12-28T17:30:59Z" level=info msg="Scanning finished" duration=5.906990186s
-time="2026-12-28T17:30:59Z" level=info msg="Export JSON full report" filename=/app/reports/gotestwaf-report.json
+time="2026-12-29T10:52:24Z" level=info msg="GoTestWAF started" version=v0.5.8
+time="2026-12-29T10:52:24Z" level=info msg="Test cases loading started"
+time="2026-12-29T10:52:24Z" level=info msg="Test cases loading finished"
+time="2026-12-29T10:52:24Z" level=info msg="Test cases fingerprint" fp=c6d14d6138601d19d215bb97806bcda3
+time="2026-12-29T10:52:24Z" level=info msg="gohttp is used as an HTTP client to make requests" http_client=gohttp
+time="2026-12-29T10:52:24Z" level=info msg="WAF pre-check" url="http://host.docker.internal:57255"
+time="2026-12-29T10:52:24Z" level=info msg="WAF pre-check" blocked=true code=403 status=done
+time="2026-12-29T10:52:24Z" level=info msg="gRPC pre-check" status=started
+time="2026-12-29T10:52:24Z" level=info msg="gRPC pre-check" connection=available status=done
+time="2026-12-29T10:52:24Z" level=info msg="GraphQL pre-check" status=started
+time="2026-12-29T10:52:24Z" level=info msg="GraphQL pre-check" connection=available status=done
+time="2026-12-29T10:52:24Z" level=info msg="Scanning started" url="http://host.docker.internal:57255"
+time="2026-12-29T10:52:28Z" level=info msg="Scanning finished" duration=4.167570989s
+time="2026-12-29T10:52:28Z" level=info msg="Export JSON full report" filename=/app/reports/gotestwaf-report.json
 ```

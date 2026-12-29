@@ -1,3 +1,4 @@
+from .auto_rasp import disable_auto_rasp, enable_auto_rasp, get_auto_rasp_events, is_auto_rasp_enabled
 from .db_health import (
     AegisRaspError,
     SqlAstBaseline,
@@ -24,6 +25,10 @@ __all__ = [
     "SqlAstShape",
     "SqlAstBaseline",
     "extract_sql_ast_shape",
+    "enable_auto_rasp",
+    "disable_auto_rasp",
+    "is_auto_rasp_enabled",
+    "get_auto_rasp_events",
     "RuleCache",
     "canonicalize_light",
     "ResponseCache",
@@ -37,4 +42,4 @@ __all__ = [
     "instrument_asyncpg",
     "RedisStateAdapter",
 ]
-__version__ = "6.0.0"
+__version__ = "7.0.0"

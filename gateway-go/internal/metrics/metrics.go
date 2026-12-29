@@ -9,20 +9,26 @@ import (
 	"sync/atomic"
 )
 
-// Collector exports zero-dependency Prometheus text-format metrics for gateway-go.
+// Collector exports zero-dependency Prometheus text-format metrics for gateway-go v7.0.
 type Collector struct {
-	mu              sync.RWMutex
-	requestsBySvc   map[string]*atomic.Int64
-	decisionsByKey  map[string]*atomic.Int64
-	upstreamErrors  atomic.Int64
-	cacheHits       atomic.Int64
-	rateLimited     atomic.Int64
-	ruleHits        atomic.Int64
-	crsBlocks       atomic.Int64
-	localFallbacks  atomic.Int64
-	failClosedCount atomic.Int64
-	totalDurationUs atomic.Int64
-	totalRequests   atomic.Int64
+	mu                sync.RWMutex
+	requestsBySvc     map[string]*atomic.Int64
+	decisionsByKey    map[string]*atomic.Int64
+	upstreamErrors    atomic.Int64
+	cacheHits         atomic.Int64
+	rateLimited       atomic.Int64
+	ruleHits          atomic.Int64
+	crsBlocksByPL     [5]atomic.Int64 // index 1..4
+	crsPLEscalations  atomic.Int64
+	ja4Fingerprinted  atomic.Int64
+	ja4Blocks         atomic.Int64
+	inprocMLAnomalies atomic.Int64
+	inprocOpenAPIViol atomic.Int64
+	inprocBOLAAlerts  atomic.Int64
+	localFallbacks    atomic.Int64
+	failClosedCount   atomic.Int64
+	totalDurationUs   atomic.Int64
+	totalRequests     atomic.Int64
 }
 
 func New() *Collector {
@@ -63,11 +69,27 @@ func (c *Collector) IncRequest(service, decision string, latencyUs int64) {
 	decCtr.Add(1)
 }
 
-func (c *Collector) IncRuleHit()       { c.ruleHits.Add(1) }
-func (c *Collector) IncCRSBlock()      { c.crsBlocks.Add(1); c.ruleHits.Add(1) }
-func (c *Collector) IncLocalFallback() { c.localFallbacks.Add(1) }
-func (c *Collector) IncFailClosed()    { c.failClosedCount.Add(1) }
-func (c *Collector) IncUpstreamError() { c.upstreamErrors.Add(1) }
+func (c *Collector) IncRuleHit() { c.ruleHits.Add(1) }
+
+func (c *Collector) IncCRSBlock() { c.IncCRSBlockAtPL(1) }
+
+func (c *Collector) IncCRSBlockAtPL(pl int) {
+	if pl < 1 || pl > 4 {
+		pl = 1
+	}
+	c.crsBlocksByPL[pl].Add(1)
+	c.ruleHits.Add(1)
+}
+
+func (c *Collector) IncCRSPLEscalation()  { c.crsPLEscalations.Add(1) }
+func (c *Collector) IncJA4Fingerprinted() { c.ja4Fingerprinted.Add(1) }
+func (c *Collector) IncJA4Block()         { c.ja4Blocks.Add(1); c.ruleHits.Add(1) }
+func (c *Collector) IncInprocMLAnomaly()  { c.inprocMLAnomalies.Add(1) }
+func (c *Collector) IncInprocOpenAPI()    { c.inprocOpenAPIViol.Add(1) }
+func (c *Collector) IncInprocBOLA()       { c.inprocBOLAAlerts.Add(1) }
+func (c *Collector) IncLocalFallback()    { c.localFallbacks.Add(1) }
+func (c *Collector) IncFailClosed()       { c.failClosedCount.Add(1) }
+func (c *Collector) IncUpstreamError()    { c.upstreamErrors.Add(1) }
 
 // RenderPrometheus formats metrics in Prometheus exposition format 0.0.4.
 func (c *Collector) RenderPrometheus() string {
@@ -75,7 +97,7 @@ func (c *Collector) RenderPrometheus() string {
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
 
-	b.WriteString("# HELP aegis_gateway_requests_total Total HTTP/HTTP2 requests processed by AegisOS Go Edge Gateway\n")
+	b.WriteString("# HELP aegis_gateway_requests_total Total HTTP/HTTP2/HTTP3 requests processed by AegisOS Go Edge Gateway\n")
 	b.WriteString("# TYPE aegis_gateway_requests_total counter\n")
 	c.mu.RLock()
 	svcKeys := make([]string, 0, len(c.requestsBySvc))
@@ -103,7 +125,18 @@ func (c *Collector) RenderPrometheus() string {
 	fmt.Fprintf(&b, "# TYPE aegis_gateway_cache_hits_total counter\naegis_gateway_cache_hits_total %d\n", c.cacheHits.Load())
 	fmt.Fprintf(&b, "# TYPE aegis_gateway_rate_limited_total counter\naegis_gateway_rate_limited_total %d\n", c.rateLimited.Load())
 	fmt.Fprintf(&b, "# TYPE aegis_gateway_rule_hits_total counter\naegis_gateway_rule_hits_total %d\n", c.ruleHits.Load())
-	fmt.Fprintf(&b, "# TYPE aegis_gateway_crs_blocks_total counter\naegis_gateway_crs_blocks_total %d\n", c.crsBlocks.Load())
+
+	b.WriteString("# HELP aegis_gateway_crs_blocks_total Embedded Coraza OWASP CRS v4 blocks by paranoia level\n")
+	b.WriteString("# TYPE aegis_gateway_crs_blocks_total counter\n")
+	for pl := 1; pl <= 4; pl++ {
+		fmt.Fprintf(&b, "aegis_gateway_crs_blocks_total{paranoia_level=\"%d\"} %d\n", pl, c.crsBlocksByPL[pl].Load())
+	}
+	fmt.Fprintf(&b, "# TYPE aegis_gateway_crs_pl_escalations_total counter\naegis_gateway_crs_pl_escalations_total %d\n", c.crsPLEscalations.Load())
+	fmt.Fprintf(&b, "# TYPE aegis_gateway_ja4_fingerprinted_total counter\naegis_gateway_ja4_fingerprinted_total %d\n", c.ja4Fingerprinted.Load())
+	fmt.Fprintf(&b, "# TYPE aegis_gateway_ja4_blocks_total counter\naegis_gateway_ja4_blocks_total %d\n", c.ja4Blocks.Load())
+	fmt.Fprintf(&b, "# TYPE aegis_gateway_inprocess_ml_anomalies_total counter\naegis_gateway_inprocess_ml_anomalies_total %d\n", c.inprocMLAnomalies.Load())
+	fmt.Fprintf(&b, "# TYPE aegis_gateway_inprocess_openapi_violations_total counter\naegis_gateway_inprocess_openapi_violations_total %d\n", c.inprocOpenAPIViol.Load())
+	fmt.Fprintf(&b, "# TYPE aegis_gateway_inprocess_bola_alerts_total counter\naegis_gateway_inprocess_bola_alerts_total %d\n", c.inprocBOLAAlerts.Load())
 	fmt.Fprintf(&b, "# TYPE aegis_gateway_local_fallback_blocks_total counter\naegis_gateway_local_fallback_blocks_total %d\n", c.localFallbacks.Load())
 	fmt.Fprintf(&b, "# TYPE aegis_gateway_fail_closed_total counter\naegis_gateway_fail_closed_total %d\n", c.failClosedCount.Load())
 	fmt.Fprintf(&b, "# TYPE aegis_gateway_upstream_errors_total counter\naegis_gateway_upstream_errors_total %d\n", c.upstreamErrors.Load())

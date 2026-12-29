@@ -84,3 +84,62 @@ func TestCorazaCRSv4PL1DetectionZeroFPAndStreamingCap(t *testing.T) {
 		t.Fatalf("expected non-blocking monitor match, got %+v", evMon)
 	}
 }
+
+func TestCorazaAdaptivePerSessionParanoiaEscalation(t *testing.T) {
+	eng, err := New(Config{
+		Enabled:          true,
+		ParanoiaLevel:    1,
+		AdaptivePL:       true,
+		MaxAdaptivePL:    3,
+		AnomalyThreshold: 5,
+		Action:           "block",
+	})
+	if err != nil {
+		t.Fatalf("adaptive coraza init failed: %v", err)
+	}
+
+	// Clean session stays at PL1 => 0% FP on benign prose
+	cleanReq := httptest.NewRequest(http.MethodGet, "http://api.example.com/search?q=O'Brien", nil)
+	cleanReq.Host = "api.example.com"
+	if pl := eng.ActiveParanoiaLevel("svc", "198.51.100.1"); pl != 1 {
+		t.Fatalf("expected clean session at PL1, got %d", pl)
+	}
+	evClean := eng.EvaluateRequestForSession(cleanReq, "svc", "198.51.100.1", "198.51.100.1", "/search?q=O'Brien", nil, true)
+	if evClean.Interrupted || evClean.ParanoiaLevel != 1 {
+		t.Fatalf("expected benign request allowed at PL1, got %+v", evClean)
+	}
+
+	// Escalate attacker session (e.g. from ML anomaly / BOLA / probe burst) -> PL2, then repeated signals -> PL3
+	pl2, inc1 := eng.EscalateSession("svc", "198.51.100.99", "ml_anomaly", 1)
+	if !inc1 || pl2 != 2 {
+		t.Fatalf("expected escalation to PL2, got pl=%d inc=%v", pl2, inc1)
+	}
+	pl3, inc2 := eng.EscalateSession("svc", "198.51.100.99", "repeated_bola", 2)
+	if !inc2 || pl3 != 3 {
+		t.Fatalf("expected escalation to PL3 on repeated alerts, got pl=%d inc=%v", pl3, inc2)
+	}
+
+	// A PL2/PL3 obfuscated probe caught when session is elevated
+	probeReq := httptest.NewRequest(http.MethodGet, "http://api.example.com/q?x=1'+or+'1'='1", nil)
+	probeReq.Host = "api.example.com"
+	evEsc := eng.EvaluateRequestForSession(probeReq, "svc", "198.51.100.99", "198.51.100.99", "/q?x=1'+or+'1'='1", nil, true)
+	if !evEsc.Interrupted || evEsc.ParanoiaLevel != 3 || !evEsc.HighConfidence {
+		t.Fatalf("expected escalated PL3 high-confidence block, got %+v", evEsc)
+	}
+
+	// Clean sibling session remains unaffected at PL1!
+	if pl := eng.ActiveParanoiaLevel("svc", "198.51.100.1"); pl != 1 {
+		t.Fatalf("clean session must remain at PL1, got %d", pl)
+	}
+
+	// 401/403/404 probe burst auto-escalates another attacker to PL2
+	for i := 0; i < 5; i++ {
+		eng.ObserveResponseStatus("svc", "198.51.100.77", 404)
+	}
+	if pl := eng.ActiveParanoiaLevel("svc", "198.51.100.77"); pl != 2 {
+		t.Fatalf("expected 5x 404 probes to escalate to PL2, got %d", pl)
+	}
+	if len(eng.ActiveEscalations(10)) < 2 {
+		t.Fatalf("expected >=2 active escalated sessions")
+	}
+}

@@ -1,14 +1,20 @@
-# AegisOS v6.0 Security Architecture & Hardening Policy
+# AegisOS v7.0 Security Architecture, OIDC/RBAC & Tamper-Evident Audit Policy
 
-## 1. Control-Plane Isolation & Scoped Credentials
+## 1. Control-Plane Isolation, 4-Role Multi-Tenant RBAC, OIDC/JWKS & Hash-Chained Audit Trail
 
 AegisOS separates credentials by blast radius so compromise of one plane cannot escalate to another:
 
-1. **`AEGIS_SDK_API_KEY`**: Authorizes data-plane telemetry, synchronous inspection, Envoy `ext_authz`, Code-Sink RASP events, eBPF runtime alert ingestion, and SDK policy sync only. Cannot modify rules, release trapped attackers, or access War Room state.
+1. **`AEGIS_SDK_API_KEY`**: Authorizes data-plane telemetry, synchronous inspection, ML/Schema snapshot sync (`/api/v1/ml/{svc}/snapshot`, `/api/v1/schemas/{svc}/spec`), Envoy `ext_authz`, Code-Sink RASP events, eBPF runtime alert ingestion, and SDK policy sync only. Cannot modify rules, release trapped attackers, or access War Room state.
 2. **`AEGIS_HONEYPOT_API_KEY`**: Authorizes Stateful Shadow Honeypot forensic payload submission and OpenAPI spec sync only.
-3. **`AEGIS_ADMIN_API_KEY` + Signed HS256 JWT**: Authorizes War Room Dashboard login (`POST /api/v1/auth/login`), rule governance (`approve`/`reject`/`create`/`delete`), service policy edits, OpenAPI schema modes, LLM post-mortem triggers, federated export, and ML retraining.
-4. **`AEGIS_GATEWAY_CONTROL_TOKEN`**: Protects Gateway `:8081` upstream management; bound to loopback (`127.0.0.1`) or internal container networks only — never expose `:8081` publicly.
-5. **Opt-In Read-Only Sandbox (`AEGIS_READONLY_DEMO=true`)**: Issues read-only sandbox JWTs (`POST /api/v1/auth/sandbox-token`) while strictly blocking every mutating admin endpoint with `403 Forbidden`.
+3. **4-Role Multi-Tenant RBAC (`viewer | secops | sre | admin`) + Zero-Dependency OIDC/JWKS SSO**:
+   - **`admin`** (`AEGIS_ADMIN_API_KEY`): Full read/write across all services.
+   - **`secops`** (`AEGIS_SECOPS_API_KEY` or `AEGIS_RBAC_KEYS` JSON / OIDC claim): Rules, traps, OpenAPI schemas, ML retraining, incident post-mortems — denied (`403`) on SRE infra service-policy edits and cross-tenant services.
+   - **`sre`** (`AEGIS_SRE_API_KEY` or `AEGIS_RBAC_KEYS` / OIDC claim): Service scaling/healing/driver policies — denied (`403`) on SecOps rule/trap edits and cross-tenant services.
+   - **`viewer`** (`AEGIS_VIEWER_API_KEY` or sandbox token): Strictly read-only (`403` on all mutations).
+   - **Zero-Dependency Opt-In OIDC/JWKS (`AEGIS_OIDC_ISSUER`, `AEGIS_OIDC_JWKS_URL`, `AEGIS_OIDC_AUDIENCE`)**: Built-in RFC 8017 pure-Python `RS256/RS384/RS512` (and optional `ES256`) JWT signature verification — works with Keycloak, Authentik, Dex, Okta, or Auth0 with **$0 paid IdP required**.
+4. **Tamper-Evident Cryptographically Hash-Chained Audit Log (`audit_logs`)**: Every admin/SecOps/SRE mutation is chained via `SHA-256(prev_hash | timestamp | actor | role | action | resource | service | details_json)` and continuously verifiable via `GET /api/v1/audit/verify` (detects any retroactive DB row tampering down to the exact `first_tampered_id`).
+5. **`AEGIS_GATEWAY_CONTROL_TOKEN`**: Protects Gateway `:8081` upstream management; bound to loopback (`127.0.0.1`) or internal container networks only — never expose `:8081` publicly.
+6. **Opt-In Read-Only Sandbox (`AEGIS_READONLY_DEMO=true`)**: Issues `viewer`-role sandbox JWTs (`POST /api/v1/auth/sandbox-token`) while strictly blocking every mutating admin endpoint with `403 Forbidden`.
 
 All key checks use constant-time comparison (`hmac.compare_digest` in Python, `crypto.timingSafeEqual` in Node.js, `subtle.ConstantTimeCompare` in Go, `MessageDigest.isEqual` in Java). Production startup (`AEGIS_ENV=production`) fails closed if required keys are missing.
 

@@ -27,10 +27,14 @@ import (
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
 
+	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/bola"
 	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/cache"
 	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/config"
 	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/ipresolver"
+	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/ja4"
 	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/metrics"
+	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/ml"
+	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/openapi"
 	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/peek"
 	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/ratelimit"
 	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/rules"
@@ -77,6 +81,10 @@ type serviceProtector struct {
 	responseCache *cache.ResponseCache
 	rateLimiter   *ratelimit.RateLimiter
 	wsClient      *wsclient.Client
+	mlHolder      *ml.Holder
+	clientTracker *ml.ClientBehaviorTracker
+	openapiVal    *openapi.Validator
+	bolaDet       *bola.Detector
 }
 
 type inspectReq struct {
@@ -105,15 +113,17 @@ type inspectResp struct {
 	HoneypotURL string  `json:"honeypot_url"`
 }
 
-// Gateway is the production AegisOS v6.0 Go Edge Gateway supporting HTTP/1.1, HTTP/2 (h2c & TLS),
-// HTTP/3 (QUIC), embedded Coraza + OWASP CRS v4, WebSockets, gRPC passthrough, multi-service routing,
-// and Zero-Code Edge Protection.
+// Gateway is the production AegisOS v7.0 Go Edge Gateway supporting HTTP/1.1, HTTP/2 (h2c & TLS),
+// HTTP/3 (QUIC), embedded Coraza + Adaptive Per-Session OWASP CRS v4 (PL1 -> PL2/PL3),
+// In-Process Go Layer-2 (22-feature Pure ML + OpenAPI 3.x + BOLA/IDOR), JA4/JA4H TLS/HTTP
+// Fingerprinting, WebSockets, gRPC passthrough, multi-service routing, and Zero-Code Edge Protection.
 type Gateway struct {
 	cfg            config.Config
 	trustedCIDRs   []*net.IPNet
 	allowedMethods map[string]struct{}
 	allowHeaderVal string
 	crsWAF         *waf.Engine
+	ja4Policy      *ja4.Policy
 	metrics        *metrics.Collector
 	httpTransport  *http.Transport
 	h2cTransport   *http2.Transport
@@ -175,6 +185,9 @@ func New(cfg config.Config) (*Gateway, error) {
 		crsEngine, wErr = waf.New(waf.Config{
 			Enabled:          true,
 			ParanoiaLevel:    cfg.CRSParanoiaLevel,
+			AdaptivePL:       cfg.CRSAdaptivePL,
+			MaxAdaptivePL:    cfg.CRSMaxAdaptivePL,
+			EscalationTTL:    cfg.CRSEscalationTTL,
 			AnomalyThreshold: cfg.CRSAnomalyThreshold,
 			Action:           cfg.CRSAction,
 			ExtraRulesPath:   cfg.CRSExtraRules,
@@ -192,6 +205,7 @@ func New(cfg config.Config) (*Gateway, error) {
 		allowedMethods: allowedMap,
 		allowHeaderVal: strings.Join(cfg.AllowedMethods, ", "),
 		crsWAF:         crsEngine,
+		ja4Policy:      ja4.NewPolicy(cfg.JA4AllowList, cfg.JA4DenyList),
 		metrics:        metrics.New(),
 		httpTransport:  httpTr,
 		h2cTransport:   h2cTr,
@@ -242,12 +256,30 @@ func (g *Gateway) getOrCreateProtectorLocked(svc string) *serviceProtector {
 		nil,
 		g.cfg.DisableBackgroundSync,
 	)
+	mlHolder := ml.NewHolder()
+	clientTracker := ml.NewClientBehaviorTracker(16384)
+	openapiVal := openapi.NewValidator(svc)
+	bolaDet := bola.NewDetector(bola.Config{
+		DefaultAction: g.cfg.BOLAAction,
+	})
+	wsc.SetLayer2Handlers(
+		func(raw []byte) {
+			_ = mlHolder.UpdateFromJSON(raw)
+		},
+		func(mode string, specRaw []byte) {
+			_, _ = openapiVal.LoadSpecJSON(specRaw, mode)
+		},
+	)
 	p := &serviceProtector{
 		serviceName:   svc,
 		ruleCache:     rc,
 		responseCache: respCache,
 		rateLimiter:   rl,
 		wsClient:      wsc,
+		mlHolder:      mlHolder,
+		clientTracker: clientTracker,
+		openapiVal:    openapiVal,
+		bolaDet:       bolaDet,
 	}
 	g.protectors[svc] = p
 	return p
@@ -263,6 +295,20 @@ func (g *Gateway) Protector(service string) (*rules.RuleCache, *cache.ResponseCa
 	}
 	return p.ruleCache, p.responseCache, p.rateLimiter
 }
+
+// Layer2 exposes a service's in-process Go Pure ML holder, OpenAPI validator, and BOLA detector.
+func (g *Gateway) Layer2(service string) (*ml.Holder, *openapi.Validator, *bola.Detector) {
+	g.mu.RLock()
+	p := g.protectors[service]
+	g.mu.RUnlock()
+	if p == nil {
+		return nil, nil, nil
+	}
+	return p.mlHolder, p.openapiVal, p.bolaDet
+}
+
+// CRSEngine exposes the embedded adaptive Coraza CRS v4 engine for inspection & testing.
+func (g *Gateway) CRSEngine() *waf.Engine { return g.crsWAF }
 
 func normalizeHost(h string) string {
 	s := strings.ToLower(strings.TrimSpace(h))
@@ -655,6 +701,19 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 	var bodyTextForTelemetry string
 	var effContentLen int64 = r.ContentLength
 	var cacheTTL time.Duration
+	activePL := g.cfg.CRSParanoiaLevel
+	var inprocMLScore float64
+
+	ja4Info := ja4.FromContext(r.Context())
+	ja4h := ja4.ComputeJA4H(r)
+	if ja4Info != nil && ja4Info.JA4 != "" {
+		g.metrics.IncJA4Fingerprinted()
+	}
+	ja4Verdict := g.ja4Policy.Evaluate(ja4Info, ja4h, userAgent)
+	actorKey := clientIP
+	if sessionID != "" {
+		actorKey = clientIP + ":" + sessionID
+	}
 
 	record := func(status int, decision, reason, ruleID string, threatScore, mlScore float64) {
 		latUs := time.Since(start).Microseconds()
@@ -671,6 +730,9 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 			uaSlice := userAgent
 			if len(uaSlice) > 256 {
 				uaSlice = uaSlice[:256]
+			}
+			if mlScore == 0 && inprocMLScore > 0 {
+				mlScore = inprocMLScore
 			}
 			protector.wsClient.Enqueue(wsclient.TrafficEvent{
 				ClientIP:      clientIP,
@@ -690,6 +752,9 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 				RuleID:        ruleID,
 				ThreatScore:   threatScore,
 				MLScore:       mlScore,
+				ParanoiaLevel: activePL,
+				JA4:           ja4Verdict.JA4,
+				JA4H:          ja4h,
 				Timestamp:     float64(time.Now().UnixNano()) / 1e9,
 			})
 		}
@@ -699,7 +764,30 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 
 	// Zero-Code Edge Protection pipeline (runs when pool.InlineProtect is enabled)
 	if protector != nil && !isBypass {
-		// 0. Strict RFC HTTP method hygiene (closes GoTestWAF `non-crud` & verb-tampering probes)
+		// 0a. JA4 / JA4H TLS & HTTP Fingerprint Enforcement
+		if isAutonomous && ja4Verdict.Blocked {
+			g.metrics.IncJA4Block()
+			w.Header().Set("X-Request-ID", reqID)
+			w.Header().Set("X-Aegis-Decision", "BLOCKED")
+			w.Header().Set("X-Aegis-Service", svcName)
+			if ja4Verdict.JA4 != "" {
+				w.Header().Set("X-Aegis-JA4", ja4Verdict.JA4)
+			}
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error":   "Forbidden",
+				"message": ja4Verdict.Reason,
+				"rule_id": "aegis-ja4-denylist",
+			})
+			record(http.StatusForbidden, "BLOCKED", ja4Verdict.Reason, "aegis-ja4-denylist", 0.98, 0)
+			return
+		}
+		if isAutonomous && !ja4Verdict.Allowed && ja4Verdict.BotRiskScore >= 0.45 && g.crsWAF != nil {
+			if _, escalated := g.crsWAF.EscalateSession(svcName, actorKey, ja4Verdict.Reason, 1); escalated {
+				g.metrics.IncCRSPLEscalation()
+			}
+		}
+
+		// 0b. Strict RFC HTTP method hygiene (closes GoTestWAF `non-crud` & verb-tampering probes)
 		if isAutonomous && len(g.allowedMethods) > 0 {
 			if _, ok := g.allowedMethods[method]; !ok {
 				w.Header().Set("Allow", g.allowHeaderVal)
@@ -871,13 +959,7 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// 4b. Stage 2 (In-Process Go): Embedded Coraza WAF v3 + Official OWASP CRS v4
-		// Feeds ONLY bounded dual-window peek bytes (<= 144 KB; skips binary & gRPC bodies) so
-		// multi-MB uploads stay strictly O(1) RAM while high-confidence OWASP attacks block in-process
-		// at native Go speed with zero Python HTTP round-trip!
-		// Single-rule borderline matches from prose-ambiguous families (932/941/942/920220) escalate
-		// to Stage 3 (Engine context-aware O(n) SQLi/XSS tokenizer + rules + ML) when an Engine URL
-		// is configured, eliminating single-keyword false positives on benign natural-language queries.
+		// 4b. Stage 2a (In-Process Go): Embedded Coraza WAF v3 + Adaptive Per-Session OWASP CRS v4 (PL1 -> PL2/PL3)
 		crsBorderlineEscalate := false
 		if g.crsWAF != nil && isAutonomous {
 			var crsBody []byte
@@ -894,13 +976,17 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 					crsBody = peekRes.HeadBytes
 				}
 			}
-			crsEval := g.crsWAF.EvaluateRequest(r, clientIP, fullURL, crsBody, peekRes.FullyBuffered)
+			crsEval := g.crsWAF.EvaluateRequestForSession(r, svcName, actorKey, clientIP, fullURL, crsBody, peekRes.FullyBuffered)
+			activePL = crsEval.ParanoiaLevel
 			if crsEval.Interrupted {
 				if g.cfg.EngineURL != "" && !crsEval.HighConfidence {
-					// Escalate borderline single-rule prose-ambiguous hit to Engine Stage 3 for grammar adjudication
+					// Escalate borderline single-rule prose-ambiguous hit at PL1 to Engine for grammar adjudication
 					crsBorderlineEscalate = true
 				} else {
-					g.metrics.IncCRSBlock()
+					g.metrics.IncCRSBlockAtPL(crsEval.ParanoiaLevel)
+					if _, esc := g.crsWAF.EscalateSession(svcName, actorKey, crsEval.RuleID, 1); esc {
+						g.metrics.IncCRSPLEscalation()
+					}
 					if crsEval.Action == "honeypot" {
 						hpURL := protector.ruleCache.HoneypotURL()
 						protector.ruleCache.TrapClient(clientIP, crsEval.Message, 15*time.Minute, hpURL)
@@ -911,19 +997,132 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("X-Request-ID", reqID)
 					w.Header().Set("X-Aegis-Decision", "BLOCKED")
 					w.Header().Set("X-Aegis-WAF", "coraza-crs-v4")
+					w.Header().Set("X-Aegis-Paranoia-Level", strconv.Itoa(crsEval.ParanoiaLevel))
 					w.Header().Set("X-Aegis-Service", svcName)
 					writeJSON(w, http.StatusForbidden, map[string]any{
-						"error":         "Forbidden",
-						"message":       "Blocked by AegisOS Embedded OWASP CRS v4",
-						"rule_id":       crsEval.RuleID,
-						"anomaly_score": crsEval.AnomalyScore,
+						"error":          "Forbidden",
+						"message":        "Blocked by AegisOS Embedded OWASP CRS v4",
+						"rule_id":        crsEval.RuleID,
+						"paranoia_level": crsEval.ParanoiaLevel,
+						"anomaly_score":  crsEval.AnomalyScore,
 					})
 					record(http.StatusForbidden, "BLOCKED", crsEval.Message, crsEval.RuleID, 0.97, 0)
 					return
 				}
 			} else if crsEval.Matched && crsEval.Action == "monitor" {
-				// Record non-blocking CRS monitor event into Engine telemetry
 				record(http.StatusOK, "MONITOR_CRS", crsEval.Message, crsEval.RuleID, 0.75, 0)
+			}
+		}
+
+		// 4c. Stage 2b (In-Process Go Layer-2): Zero-Hop BOLA/IDOR + Positive-Security OpenAPI 3.x + 22-Feature Pure ML
+		if g.cfg.InProcessLayer2 && isAutonomous {
+			// BOLA / IDOR object-ID enumeration guard
+			if g.cfg.BOLAEnabled && protector.bolaDet != nil {
+				if bolaSig := protector.bolaDet.Observe(svcName, effectivePath, clientIP, sessionID, authHeader, 0, g.cfg.BOLAAction); bolaSig != nil {
+					g.metrics.IncInprocBOLA()
+					if g.crsWAF != nil {
+						if _, esc := g.crsWAF.EscalateSession(svcName, actorKey, "inproc_bola", 1); esc {
+							g.metrics.IncCRSPLEscalation()
+						}
+					}
+					switch bolaSig.Action {
+					case "honeypot":
+						hpURL := protector.ruleCache.HoneypotURL()
+						protector.ruleCache.TrapClient(clientIP, bolaSig.Reason, 15*time.Minute, hpURL)
+						st := g.proxyToHoneypot(w, r, hpURL, svcName, clientIP, sessionID, bolaSig.Reason, peekRes.HeadBytes)
+						record(st, "HONEYPOT", bolaSig.Reason, "inproc-bola-guard", bolaSig.Score, 0)
+						return
+					case "block":
+						w.Header().Set("X-Request-ID", reqID)
+						w.Header().Set("X-Aegis-Decision", "BLOCKED")
+						w.Header().Set("X-Aegis-Layer2", "go-bola")
+						writeJSON(w, http.StatusForbidden, map[string]any{"error": "Forbidden", "message": bolaSig.Reason, "rule_id": "inproc-bola-guard"})
+						record(http.StatusForbidden, "BLOCKED", bolaSig.Reason, "inproc-bola-guard", bolaSig.Score, 0)
+						return
+					case "rate_limit":
+						w.Header().Set("Retry-After", "10")
+						w.Header().Set("X-Request-ID", reqID)
+						w.Header().Set("X-Aegis-Decision", "RATE_LIMITED")
+						w.Header().Set("X-Aegis-Layer2", "go-bola")
+						writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "Too Many Requests", "message": bolaSig.Reason, "rule_id": "inproc-bola-guard"})
+						record(http.StatusTooManyRequests, "RATE_LIMITED", bolaSig.Reason, "inproc-bola-guard", bolaSig.Score, 0)
+						return
+					}
+				}
+			}
+
+			// Positive-Security OpenAPI 3.x schema validation in Go
+			if protector.openapiVal != nil && protector.openapiVal.HasSpec() {
+				schRes := protector.openapiVal.Validate(method, effectivePath, query, peekRes.InspectText, contentType, r.Header)
+				if schRes.Checked && !schRes.Valid && len(schRes.Violations) > 0 {
+					firstV := schRes.Violations[0]
+					g.metrics.IncInprocOpenAPI()
+					if g.crsWAF != nil {
+						if _, esc := g.crsWAF.EscalateSession(svcName, actorKey, "openapi_"+firstV.ViolationType, 1); esc {
+							g.metrics.IncCRSPLEscalation()
+						}
+					}
+					if schRes.Mode == "enforce" {
+						w.Header().Set("X-Request-ID", reqID)
+						w.Header().Set("X-Aegis-Decision", "BLOCKED")
+						w.Header().Set("X-Aegis-Layer2", "go-openapi")
+						writeJSON(w, http.StatusForbidden, map[string]any{
+							"error":   "Forbidden",
+							"message": "OpenAPI schema violation: " + firstV.Message,
+							"rule_id": "openapi-" + firstV.ViolationType,
+						})
+						record(http.StatusForbidden, "BLOCKED", "OpenAPI schema violation: "+firstV.Message, "openapi-"+firstV.ViolationType, schRes.RiskScore, 0)
+						return
+					}
+				}
+			}
+
+			// Lock-free 22-Feature Pure Unsupervised IsolationForest ML in Go (< 0.03 ms/event!)
+			nowMs := time.Now().UnixMilli()
+			cRPM, cErrRatio := protector.clientTracker.ObserveAndMetrics(clientIP, nowMs)
+			if protector.mlHolder != nil && protector.mlHolder.Load() != nil {
+				mlRes := protector.mlHolder.ScoreRequest(ml.FeatureInput{
+					Method:           method,
+					Path:             effectivePath,
+					QueryString:      query,
+					BodyPreview:      peekRes.InspectText,
+					ClientRPM:        cRPM,
+					ClientErrorRatio: cErrRatio,
+					HeaderCount:      headerCount,
+					ContentLength:    effContentLen,
+				})
+				if mlRes.Available {
+					inprocMLScore = mlRes.Score
+					if mlRes.IsAnomaly {
+						g.metrics.IncInprocMLAnomaly()
+						if g.crsWAF != nil {
+							if _, esc := g.crsWAF.EscalateSession(svcName, actorKey, "inproc_ml_anomaly", 1); esc {
+								g.metrics.IncCRSPLEscalation()
+							}
+						}
+						if mlRes.ShouldAct {
+							reason := fmt.Sprintf("In-process Go IsolationForest anomaly (score=%.4f)", mlRes.Score)
+							if g.cfg.CRSAction == "block" {
+								w.Header().Set("X-Request-ID", reqID)
+								w.Header().Set("X-Aegis-Decision", "BLOCKED")
+								w.Header().Set("X-Aegis-Layer2", "go-pure-ml")
+								writeJSON(w, http.StatusForbidden, map[string]any{
+									"error":    "Forbidden",
+									"message":  reason,
+									"rule_id":  "go-ml-isolation-forest",
+									"ml_score": mlRes.Score,
+								})
+								record(http.StatusForbidden, "BLOCKED", reason, "go-ml-isolation-forest", mlRes.Score, mlRes.Score)
+								return
+							}
+							hpURL := protector.ruleCache.HoneypotURL()
+							protector.ruleCache.TrapClient(clientIP, reason, 15*time.Minute, hpURL)
+							st := g.proxyToHoneypot(w, r, hpURL, svcName, clientIP, sessionID, reason, peekRes.HeadBytes)
+							record(st, "HONEYPOT", reason, "go-ml-isolation-forest", mlRes.Score, mlRes.Score)
+							return
+						}
+					}
+				}
 			}
 		}
 
@@ -988,6 +1187,11 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 			if verdict != nil && isAutonomous {
 				switch verdict.Decision {
 				case "HONEYPOT":
+					if g.crsWAF != nil {
+						if _, esc := g.crsWAF.EscalateSession(svcName, actorKey, "engine_honeypot", 1); esc {
+							g.metrics.IncCRSPLEscalation()
+						}
+					}
 					hpURL := verdict.HoneypotURL
 					if hpURL == "" {
 						hpURL = protector.ruleCache.HoneypotURL()
@@ -997,6 +1201,11 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 					record(st, "HONEYPOT", verdict.Reason, verdict.RuleID, verdict.ThreatScore, verdict.MLScore)
 					return
 				case "BLOCKED":
+					if g.crsWAF != nil {
+						if _, esc := g.crsWAF.EscalateSession(svcName, actorKey, "engine_blocked", 1); esc {
+							g.metrics.IncCRSPLEscalation()
+						}
+					}
 					w.Header().Set("X-Request-ID", reqID)
 					w.Header().Set("X-Aegis-Decision", "BLOCKED")
 					if strings.HasPrefix(strings.ToLower(contentType), "application/grpc") {
@@ -1166,7 +1375,29 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rp.ServeHTTP(w, r)
-	record(respStatus, finalDecision, finalReason, finalRuleID, finalThreat, 0)
+	if protector != nil && !isBypass && respStatus >= 400 {
+		if protector.clientTracker != nil {
+			protector.clientTracker.RecordError(clientIP, time.Now().UnixMilli())
+		}
+		if respStatus == 401 || respStatus == 403 || respStatus == 404 {
+			if g.cfg.InProcessLayer2 && g.cfg.BOLAEnabled && protector.bolaDet != nil {
+				if sig := protector.bolaDet.Observe(svcName, effectivePath, clientIP, sessionID, authHeader, respStatus, g.cfg.BOLAAction); sig != nil {
+					g.metrics.IncInprocBOLA()
+					if g.crsWAF != nil {
+						if _, esc := g.crsWAF.EscalateSession(svcName, actorKey, "bola_status_burst", 1); esc {
+							g.metrics.IncCRSPLEscalation()
+						}
+					}
+				}
+			}
+			if g.crsWAF != nil {
+				if _, esc := g.crsWAF.ObserveResponseStatus(svcName, actorKey, respStatus); esc {
+					g.metrics.IncCRSPLEscalation()
+				}
+			}
+		}
+	}
+	record(respStatus, finalDecision, finalReason, finalRuleID, finalThreat, inprocMLScore)
 }
 
 // ControlHandler returns the authenticated internal control-plane mux (port :8081).
@@ -1192,14 +1423,18 @@ func (g *Gateway) ControlHandler() http.Handler {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"status":                 status,
 				"implementation":         "gateway-go",
-				"version":                "6.0.0",
+				"version":                "7.0.0",
 				"services":               svcCount,
 				"inline_protect_default": g.cfg.InlineProtect,
+				"inprocess_layer2":       g.cfg.InProcessLayer2,
 				"h2c_enabled":            g.cfg.EnableH2C,
 				"http3_enabled":          g.h3Server != nil,
 				"crs_enabled":            g.crsWAF != nil,
 				"crs_paranoia_level":     g.cfg.CRSParanoiaLevel,
+				"crs_adaptive_pl":        g.cfg.CRSAdaptivePL,
+				"active_pl_escalations":  len(g.crsWAF.ActiveEscalations(256)),
 				"crs_action":             g.cfg.CRSAction,
+				"ja4_enabled":            true,
 				"fail_mode":              g.cfg.FailMode,
 				"upstreams_total":        total,
 				"upstreams_healthy":      healthy,
@@ -1407,6 +1642,9 @@ func (g *Gateway) Start() (proxyAddr, controlAddr string, err error) {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       90 * time.Second,
 		TLSConfig:         tlsCfg,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			return ja4.WithConnInfo(ctx, ja4.ExtractConnInfo(c))
+		},
 	}
 	g.controlServer = &http.Server{
 		Handler:           g.ControlHandler(),
@@ -1416,6 +1654,9 @@ func (g *Gateway) Start() (proxyAddr, controlAddr string, err error) {
 	g.proxyLn, err = net.Listen("tcp", fmt.Sprintf("%s:%d", g.cfg.ProxyHost, g.cfg.ProxyPort))
 	if err != nil {
 		return "", "", err
+	}
+	if tlsCfg != nil {
+		g.proxyLn = ja4.NewListener(g.proxyLn)
 	}
 	g.controlLn, err = net.Listen("tcp", fmt.Sprintf("%s:%d", g.cfg.ControlHost, g.cfg.ControlPort))
 	if err != nil {

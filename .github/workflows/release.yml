@@ -234,7 +234,7 @@ jobs:
           packages-dir: dist-pypi/
 
   publish-maven-sdk:
-    name: Publish io.aegisos:aegis-sdk-java to GitHub Packages
+    name: Publish io.github.abhijeet5413:aegis-sdk-java to GitHub Packages
     needs: verify-release
     if: ${{ vars.ENABLE_MAVEN_PUBLISH == 'true' }}
     runs-on: ubuntu-latest

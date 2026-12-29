@@ -1,4 +1,4 @@
-# AegisOS v6.0 Production Deployment Guide
+# AegisOS v7.0 Production Deployment Guide
 
 ## 1. Quick Credential & Config Bootstrap (`aegis` CLI)
 

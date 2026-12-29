@@ -219,6 +219,61 @@ class DecisionPlanner:
                     {"type": "RULE_DEPLOY", "rule": payload["rule"]},
                     service_name=payload["rule"].get("service_name", "*"),
                 )
+        elif etype == "ML_MODEL_SYNC":
+            svc = str(payload.get("service_name") or "default")
+            snap = payload.get("snapshot")
+            if isinstance(snap, dict):
+                await self.sdk_hub.broadcast(
+                    {"type": "ML_MODEL_SYNC", "service_name": svc, "snapshot": snap},
+                    service_name=svc,
+                )
+        elif etype == "SCHEMA_SYNC":
+            svc = str(payload.get("service_name") or "default")
+            spec = payload.get("spec")
+            mode = str(payload.get("mode") or "monitor")
+            if isinstance(spec, dict) and "paths" in spec:
+                try:
+                    self.schema_validator.register_spec(svc, spec, mode=mode)
+                except Exception:
+                    pass
+                await self.sdk_hub.broadcast(
+                    {"type": "SCHEMA_SYNC", "service_name": svc, "mode": mode, "spec": spec},
+                    service_name=svc,
+                )
+
+    async def broadcast_ml_snapshot(self, service_name: str) -> Optional[Dict[str, Any]]:
+        """Exports the trained pure IsolationForest snapshot and pushes it to gateway-go / SDKs & Redis HA."""
+        snap = await asyncio.to_thread(self.ml_manager.export_service_snapshot, service_name)
+        if snap is None:
+            return None
+        await self.sdk_hub.broadcast(
+            {"type": "ML_MODEL_SYNC", "service_name": service_name, "snapshot": snap},
+            service_name=service_name,
+        )
+        if self.redis_bus.connected:
+            await self.redis_bus.publish_sync_event(
+                "ML_MODEL_SYNC",
+                {"service_name": service_name, "snapshot": snap},
+            )
+        return snap
+
+    async def broadcast_schema_sync(self, service_name: str) -> Optional[Dict[str, Any]]:
+        """Pushes the service's OpenAPI 3.x spec & enforcement mode to gateway-go / SDKs & Redis HA."""
+        bundle = self.schema_validator.get_spec(service_name)
+        if bundle is None:
+            return None
+        await self.sdk_hub.broadcast(
+            {
+                "type": "SCHEMA_SYNC",
+                "service_name": service_name,
+                "mode": bundle["mode"],
+                "spec": bundle["spec"],
+            },
+            service_name=service_name,
+        )
+        if self.redis_bus.connected:
+            await self.redis_bus.publish_sync_event("SCHEMA_SYNC", bundle)
+        return bundle
 
     def build_sdk_policy(self, service_name: str = "default") -> Dict[str, Any]:
         # Only push ACTIVE adaptive/manual rules to SDK fast-path (shadow & pending rules stay Engine-side)
@@ -1009,6 +1064,7 @@ class DecisionPlanner:
                 svc_cfg.security.min_baseline_samples,
             )
             self._verdict_cache.clear()
+            await self.broadcast_ml_snapshot(svc_name)
             await self._emit_action(
                 service_name=svc_name,
                 pillar="security",
@@ -1697,6 +1753,8 @@ class DecisionPlanner:
         runtime_alerts = await asyncio.to_thread(self.knowledge.list_runtime_alerts, 40, svc_filter)
         rasp_events = await asyncio.to_thread(self.knowledge.list_rasp_events, 40, svc_filter)
         postmortems = await asyncio.to_thread(self.knowledge.list_postmortems, 20, svc_filter)
+        audit_logs = await asyncio.to_thread(self.knowledge.list_audit_logs, 60, svc_filter)
+        audit_chain = await asyncio.to_thread(self.knowledge.verify_audit_chain)
 
         merged_cached: Dict[str, float] = {}
         if svc_filter:
@@ -1732,6 +1790,8 @@ class DecisionPlanner:
                 "federated_export_enabled": self.config.federated_export_enabled,
                 "schemas": self.schema_validator.list_services(),
                 "bola_stats": self.bola_detector.get_stats(),
+                "oidc_enabled": bool(self.config.oidc_issuer and self.config.oidc_jwks_url),
+                "rbac_roles": ["viewer", "secops", "sre", "admin"],
             },
             "services": {
                 name: self.config.get_or_create_service(name).to_dict() for name in services_list
@@ -1774,6 +1834,8 @@ class DecisionPlanner:
             "db_health": self.monitor.get_db_health_summary(svc_filter),
             "ml_models": self.ml_manager.get_all_statuses(svc_filter),
             "rate_limits": rls,
+            "audit_logs": audit_logs,
+            "audit_chain": audit_chain,
         }
 
     async def close(self) -> None:

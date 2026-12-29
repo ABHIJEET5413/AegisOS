@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -18,31 +17,301 @@ const (
 )
 
 var (
-	reSQLi = regexp.MustCompile(
-		`(?i)(?:'|"|\))\s*(?:or|and)\s+(?:'?\d|true\b|'[^']{1,12}'\s*=)` +
-			`|\bunion\s+(?:all\s+|distinct\s+)?select\b` +
-			`|;\s*(?:drop|truncate|alter|delete\s+from|insert\s+into|declare\s+@)` +
-			`|\b(?:xp_cmdshell|sp_executesql|sleep|pg_sleep|benchmark|extractvalue|updatexml|load_file)\s*\(` +
-			`|waitfor\s+delay|into\s+(?:outfile|dumpfile)|information_schema|sqlite_master|pg_catalog`,
-	)
-	reXSS = regexp.MustCompile(
-		`(?i)<\s*(?:script|iframe|object|embed|svg|img|math|body|details)\b` +
-			`|(?:^|[\s/'"<>` + "`" + `(\*;\\])on[a-z]{3,24}\s*=` +
-			`|(?:javascript|vbscript)\s*:\s*(?:alert|confirm|prompt|eval|void|document|window|fetch)` +
-			`|data\s*:\s*(?:text/html|image/svg\+xml)|\b(?:alert|confirm|prompt)\s*\(`,
-	)
-	reLFI = regexp.MustCompile(
-		`(?i)(?:\.\./|\.\.\\){2}|(?:\.\.;/)|/etc/(?:passwd|shadow|hosts)|/proc/self/|windows[/\\]win\.ini|boot\.ini|web-inf[/\\]web\.xml|php://(?:filter|input)|(?:^|/)(?:\.env|\.git/config|wp-config\.php)`,
-	)
-	reRCE = regexp.MustCompile(
-		`(?i)\$\(\s*(?:whoami|id|cat|sh|bash|curl|wget|printf|echo|ls|uname)\b` +
-			`|(?:;|\|\||&&|\|)\s*(?:cat|ls|dir|id|whoami|uname|curl|wget|nc|ncat|bash|sh|powershell|cmd\.exe)\b` +
-			`|\$\{ifs\}|\$\{\s*jndi:|169\.254\.169\.254|metadata\.google\.internal|__proto__|constructor\.prototype|<!\s*(?:doctype|entity)\b|<!--\s*#(?:exec|include)|\{\{\s*(?:config|self|request|\d+\s*[*+\-/]\s*\d+)|["']?\$(?:where|ne|gt|gte|lt|lte|regex|expr)["']?\s*[:=]`,
-	)
-	reScannerUA = regexp.MustCompile(`(?i)sqlmap|nikto|acunetix|nessus|masscan|hydra|dirbuster|nuclei|wfuzz|gobuster|ffuf|oastify`)
-	reInlineCmt = regexp.MustCompile(`/\*[^*]{0,200}\*/`)
-	reSensitive = regexp.MustCompile(`(?i)^/(?:api/(?:v\d+/)?)?(?:login|signin|auth|admin|token|graphql)`)
+	scannerUATokens = []string{
+		"sqlmap", "nikto", "acunetix", "nessus", "masscan",
+		"hydra", "dirbuster", "nuclei", "wfuzz", "gobuster", "ffuf", "oastify",
+	}
+	sqliExactTokens = []string{
+		"waitfor delay", "into outfile", "into dumpfile",
+		"information_schema", "sqlite_master", "pg_catalog",
+		"xp_cmdshell(", "sp_executesql(", "pg_sleep(", "benchmark(",
+		"extractvalue(", "updatexml(", "load_file(", "sleep(",
+	}
+	sqliStackedKeywords = []string{
+		"drop ", "truncate ", "alter ", "delete from", "insert into", "declare @",
+	}
+	xssTagNames = []string{
+		"script", "iframe", "object", "embed", "svg", "img", "math", "body", "details",
+	}
+	xssJSFuncs = []string{
+		"alert", "confirm", "prompt", "eval", "void", "document", "window", "fetch",
+	}
+	lfiTokens = []string{
+		"../..", "..\\..", "..;/", "/etc/passwd", "/etc/shadow", "/etc/hosts",
+		"/proc/self/", "windows/win.ini", "windows\\win.ini", "boot.ini",
+		"web-inf/web.xml", "web-inf\\web.xml", "php://filter", "php://input",
+		"/.env", "/.git/config", "wp-config.php",
+	}
+	rceFixedTokens = []string{
+		"${ifs}", "${jndi:", "169.254.169.254", "metadata.google.internal",
+		"__proto__", "constructor.prototype", "<!doctype", "<!entity",
+		"<!--#exec", "<!--#include", "{{config", "{{self", "{{request",
+		"$where", "$ne", "$gt", "$gte", "$lt", "$lte", "$regex", "$expr",
+	}
+	shellCmds = []string{
+		"whoami", "id", "cat", "sh", "bash", "curl", "wget",
+		"printf", "echo", "ls", "dir", "uname", "nc", "ncat", "powershell", "cmd.exe",
+	}
 )
+
+func isAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isWordChar(b byte) bool {
+	return isAlpha(b) || (b >= '0' && b <= '9') || b == '_'
+}
+
+func skipSpaces(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+func stripInlineComments(s, repl string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	i := 0
+	for i < len(s) {
+		if i+1 < len(s) && s[i] == '/' && s[i+1] == '*' {
+			end := strings.Index(s[i+2:], "*/")
+			if end >= 0 && end <= 200 {
+				b.WriteString(repl)
+				i += 2 + end + 2
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func isSensitivePath(p string) bool {
+	low := strings.ToLower(strings.TrimSpace(p))
+	if !strings.HasPrefix(low, "/") {
+		return false
+	}
+	rest := low[1:]
+	if strings.HasPrefix(rest, "api/") {
+		rest = rest[4:]
+		if len(rest) >= 3 && rest[0] == 'v' && rest[1] >= '0' && rest[1] <= '9' {
+			if sl := strings.IndexByte(rest, '/'); sl > 0 {
+				rest = rest[sl+1:]
+			}
+		}
+	}
+	for _, pfx := range []string{"login", "signin", "auth", "admin", "token", "graphql"} {
+		if strings.HasPrefix(rest, pfx) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchSQLi(low string) bool {
+	for _, tok := range sqliExactTokens {
+		if strings.Contains(low, tok) {
+			return true
+		}
+	}
+	// union [all|distinct] select
+	for off := 0; off < len(low); {
+		idx := strings.Index(low[off:], "union")
+		if idx < 0 {
+			break
+		}
+		pos := off + idx
+		beforeOK := pos == 0 || !isWordChar(low[pos-1])
+		after := pos + 5
+		if beforeOK && after < len(low) && !isWordChar(low[after]) {
+			j := skipSpaces(low, after)
+			if strings.HasPrefix(low[j:], "all") && j+3 < len(low) && !isWordChar(low[j+3]) {
+				j = skipSpaces(low, j+3)
+			} else if strings.HasPrefix(low[j:], "distinct") && j+8 < len(low) && !isWordChar(low[j+8]) {
+				j = skipSpaces(low, j+8)
+			}
+			if strings.HasPrefix(low[j:], "select") && (j+6 == len(low) || !isWordChar(low[j+6])) {
+				return true
+			}
+		}
+		off = pos + 5
+	}
+	// Quote/paren boolean tautology: ' or 1=1 / ' or true / ' or 'a'='a'
+	for i := 0; i < len(low); i++ {
+		c := low[i]
+		if c == '\'' || c == '"' || c == ')' {
+			j := skipSpaces(low, i+1)
+			opLen := 0
+			if strings.HasPrefix(low[j:], "or") && j+2 < len(low) && !isWordChar(low[j+2]) {
+				opLen = 2
+			} else if strings.HasPrefix(low[j:], "and") && j+3 < len(low) && !isWordChar(low[j+3]) {
+				opLen = 3
+			}
+			if opLen > 0 {
+				k := skipSpaces(low, j+opLen)
+				if k < len(low) {
+					if (low[k] >= '0' && low[k] <= '9') || strings.HasPrefix(low[k:], "true") {
+						return true
+					}
+					if low[k] == '\'' {
+						if k+1 < len(low) && low[k+1] >= '0' && low[k+1] <= '9' {
+							return true
+						}
+						closeQ := strings.IndexByte(low[k+1:], '\'')
+						if closeQ >= 1 && closeQ <= 12 {
+							eq := skipSpaces(low, k+1+closeQ+1)
+							if eq < len(low) && low[eq] == '=' {
+								return true
+							}
+						}
+					}
+				}
+			}
+		} else if c == ';' {
+			j := skipSpaces(low, i+1)
+			for _, kw := range sqliStackedKeywords {
+				if strings.HasPrefix(low[j:], kw) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func matchXSS(low string) bool {
+	if strings.Contains(low, "data:text/html") || strings.Contains(low, "data:image/svg+xml") {
+		return true
+	}
+	// HTML tags: <script, <svg, <iframe, etc.
+	for i := 0; i < len(low); i++ {
+		if low[i] == '<' {
+			j := skipSpaces(low, i+1)
+			for _, tag := range xssTagNames {
+				if strings.HasPrefix(low[j:], tag) {
+					end := j + len(tag)
+					if end == len(low) || !isWordChar(low[end]) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	// Event handlers: on<3..24 letters>=
+	for i := 0; i+4 < len(low); i++ {
+		if low[i] == 'o' && low[i+1] == 'n' {
+			if i == 0 || !isWordChar(low[i-1]) {
+				j := i + 2
+				for j < len(low) && j-(i+2) < 24 && isAlpha(low[j]) {
+					j++
+				}
+				if j-(i+2) >= 3 {
+					k := skipSpaces(low, j)
+					if k < len(low) && low[k] == '=' {
+						return true
+					}
+				}
+			}
+		}
+	}
+	// javascript: / vbscript: followed by dangerous identifier, or alert(/confirm(/prompt(
+	for _, proto := range []string{"javascript", "vbscript"} {
+		for off := 0; off < len(low); {
+			idx := strings.Index(low[off:], proto)
+			if idx < 0 {
+				break
+			}
+			j := skipSpaces(low, off+idx+len(proto))
+			if j < len(low) && low[j] == ':' {
+				k := skipSpaces(low, j+1)
+				for _, fn := range xssJSFuncs {
+					if strings.HasPrefix(low[k:], fn) {
+						return true
+					}
+				}
+			}
+			off += idx + len(proto)
+		}
+	}
+	for _, fn := range []string{"alert", "confirm", "prompt"} {
+		for off := 0; off < len(low); {
+			idx := strings.Index(low[off:], fn)
+			if idx < 0 {
+				break
+			}
+			pos := off + idx
+			if pos == 0 || !isWordChar(low[pos-1]) {
+				j := skipSpaces(low, pos+len(fn))
+				if j < len(low) && low[j] == '(' {
+					return true
+				}
+			}
+			off = pos + len(fn)
+		}
+	}
+	return false
+}
+
+func matchLFI(low string) bool {
+	for _, tok := range lfiTokens {
+		if strings.Contains(low, tok) {
+			return true
+		}
+	}
+	if strings.HasPrefix(low, ".env") || strings.HasPrefix(low, ".git/config") {
+		return true
+	}
+	return false
+}
+
+func matchRCE(low string) bool {
+	for _, tok := range rceFixedTokens {
+		if strings.Contains(low, tok) {
+			// Guard NoSQL $-operator tokens so they only trigger in key/value context (`:` or `=`)
+			if tok[0] == '$' && tok != "${ifs}" && tok != "${jndi:" {
+				idx := strings.Index(low, tok)
+				after := idx + len(tok)
+				if after < len(low) && (low[after] == '"' || low[after] == '\'') {
+					after++
+				}
+				after = skipSpaces(low, after)
+				if after < len(low) && (low[after] == ':' || low[after] == '=') {
+					return true
+				}
+				continue
+			}
+			return true
+		}
+	}
+	// $(cmd) or ;/&&/||/| cmd
+	for i := 0; i < len(low); i++ {
+		sepLen := 0
+		if low[i] == '$' && i+1 < len(low) && low[i+1] == '(' {
+			sepLen = 2
+		} else if low[i] == ';' || low[i] == '|' {
+			sepLen = 1
+			if low[i] == '|' && i+1 < len(low) && low[i+1] == '|' {
+				sepLen = 2
+			}
+		} else if low[i] == '&' && i+1 < len(low) && low[i+1] == '&' {
+			sepLen = 2
+		}
+		if sepLen > 0 {
+			j := skipSpaces(low, i+sepLen)
+			for _, cmd := range shellCmds {
+				if strings.HasPrefix(low[j:], cmd) {
+					end := j + len(cmd)
+					if end == len(low) || !isWordChar(low[end]) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
 
 // PluginConfig holds the parsed Envoy/Istio/APISIX/Traefik Wasm plugin configuration.
 type PluginConfig struct {
@@ -311,15 +580,20 @@ func canonicalizeFast(input string) (string, string) {
 	}
 	spaced, collapsed := cur, cur
 	if strings.Contains(cur, "/*") && strings.Contains(cur, "*/") {
-		spaced = reInlineCmt.ReplaceAllString(cur, " ")
-		collapsed = reInlineCmt.ReplaceAllString(cur, "")
+		spaced = stripInlineComments(cur, " ")
+		collapsed = stripInlineComments(cur, "")
 	}
 	return spaced, collapsed
 }
 
 func matchDeterministicSignature(text, userAgent string) (string, bool) {
-	if userAgent != "" && reScannerUA.MatchString(userAgent) {
-		return "wasm-scanner-ua", true
+	if userAgent != "" {
+		lowUA := strings.ToLower(userAgent)
+		for _, tok := range scannerUATokens {
+			if strings.Contains(lowUA, tok) {
+				return "wasm-scanner-ua", true
+			}
+		}
 	}
 	if text == "" {
 		return "", false
@@ -329,14 +603,15 @@ func matchDeterministicSignature(text, userAgent string) (string, bool) {
 		if cand == "" {
 			continue
 		}
+		low := strings.ToLower(cand)
 		switch {
-		case reSQLi.MatchString(cand):
+		case matchSQLi(low):
 			return "wasm-sqli", true
-		case reXSS.MatchString(cand):
+		case matchXSS(low):
 			return "wasm-xss", true
-		case reLFI.MatchString(cand):
+		case matchLFI(low):
 			return "wasm-lfi", true
-		case reRCE.MatchString(cand):
+		case matchRCE(low):
 			return "wasm-rce-owasp", true
 		}
 	}
@@ -529,7 +804,7 @@ func (h *httpContext) OnHttpRequestHeaders(_ int, endOfStream bool) types.Action
 
 	// If no body is coming, decide/escalate now
 	if endOfStream {
-		if h.cfg.EscalateEngine && (h.localSig != "" || reSensitive.MatchString(h.path)) {
+		if h.cfg.EscalateEngine && (h.localSig != "" || isSensitivePath(h.path)) {
 			return h.dispatchEngineInspect("")
 		}
 	}
@@ -566,7 +841,7 @@ func (h *httpContext) OnHttpRequestBody(bodySize int, endOfStream bool) types.Ac
 		}
 	}
 
-	if h.cfg.EscalateEngine && (h.localSig != "" || reSensitive.MatchString(h.path)) {
+	if h.cfg.EscalateEngine && (h.localSig != "" || isSensitivePath(h.path)) {
 		return h.dispatchEngineInspect(bodyText)
 	}
 	return types.ActionContinue

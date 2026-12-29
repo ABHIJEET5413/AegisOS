@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import sqlite3
@@ -399,6 +400,22 @@ class KnowledgeStore:
             )
             """,
             "CREATE INDEX IF NOT EXISTS idx_pm_inc ON incident_postmortems(incident_id, created_at DESC)",
+            f"""
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id {pk},
+                timestamp DOUBLE PRECISION NOT NULL,
+                actor TEXT NOT NULL,
+                role TEXT NOT NULL,
+                action TEXT NOT NULL,
+                resource TEXT NOT NULL,
+                service_name TEXT NOT NULL DEFAULT '*',
+                details_json TEXT DEFAULT '{{}}',
+                prev_hash TEXT NOT NULL,
+                entry_hash TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(id DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_audit_svc ON audit_logs(service_name, id DESC)",
         ]
         with self._session():
             if self.backend == "sqlite":
@@ -1311,3 +1328,133 @@ class KnowledgeStore:
                 except Exception:
                     r["remediation_steps"] = []
             return rows
+
+    # ---- v7.0 Tamper-Evident Cryptographically Hash-Chained Audit Log ----
+    @staticmethod
+    def _compute_audit_hash(
+        prev_hash: str,
+        timestamp: float,
+        actor: str,
+        role: str,
+        action: str,
+        resource: str,
+        service_name: str,
+        details_json: str,
+    ) -> str:
+        ts_canon = f"{float(timestamp):.6f}"
+        material = f"{prev_hash}|{ts_canon}|{actor}|{role}|{action}|{resource}|{service_name}|{details_json}"
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    def record_audit_log(
+        self,
+        *,
+        actor: str,
+        role: str,
+        action: str,
+        resource: str,
+        service_name: str = "*",
+        details: Optional[Dict[str, Any]] = None,
+        timestamp: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        ts = round(float(timestamp if timestamp is not None else time.time()), 6)
+        actor_s = str(actor or "system")[:128]
+        role_s = str(role or "admin")[:32]
+        action_s = str(action or "MUTATION")[:64]
+        resource_s = str(resource or "")[:256]
+        svc_s = str(service_name or "*")[:64]
+        details_str = json.dumps(details or {}, sort_keys=True, separators=(",", ":"))
+
+        with self._session():
+            last = self._fetchone("SELECT entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1")
+            prev_hash = str(last["entry_hash"]) if last and last.get("entry_hash") else ("0" * 64)
+            entry_hash = self._compute_audit_hash(
+                prev_hash, ts, actor_s, role_s, action_s, resource_s, svc_s, details_str
+            )
+            sql = """
+                INSERT INTO audit_logs (
+                    timestamp, actor, role, action, resource, service_name, details_json, prev_hash, entry_hash
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """
+            params = (ts, actor_s, role_s, action_s, resource_s, svc_s, details_str, prev_hash, entry_hash)
+            if self.backend == "postgres":
+                row = self._fetchone(sql + " RETURNING *", params)
+                self._commit()
+            else:
+                cur = self._exec(sql, params)
+                self._commit()
+                row = self._fetchone("SELECT * FROM audit_logs WHERE id = ?", (cur.lastrowid,))
+            if row:
+                try:
+                    row["details"] = json.loads(row.pop("details_json") or "{}")
+                except Exception:
+                    row["details"] = {}
+            return row or {}
+
+    def list_audit_logs(
+        self,
+        limit: int = 100,
+        service_name: Optional[str] = None,
+        actor: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if service_name and service_name != "*":
+            clauses.append("(service_name = ? OR service_name = '*')")
+            params.append(service_name)
+        if actor:
+            clauses.append("actor = ?")
+            params.append(actor)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(int(limit))
+        with self._session():
+            rows = self._fetchall(f"SELECT * FROM audit_logs{where} ORDER BY id DESC LIMIT ?", tuple(params))
+            for r in rows:
+                try:
+                    r["details"] = json.loads(r.pop("details_json") or "{}")
+                except Exception:
+                    r["details"] = {}
+            return rows
+
+    def verify_audit_chain(self) -> Dict[str, Any]:
+        """Walks the full audit_logs table in id ASC order verifying unbroken SHA-256 chain integrity."""
+        with self._session():
+            rows = self._fetchall("SELECT * FROM audit_logs ORDER BY id ASC")
+        expected_prev = "0" * 64
+        head_hash = expected_prev
+        for row in rows:
+            row_id = int(row["id"])
+            if str(row.get("prev_hash") or "") != expected_prev:
+                return {
+                    "valid": False,
+                    "checked_entries": len(rows),
+                    "first_tampered_id": row_id,
+                    "head_hash": head_hash,
+                    "reason": f"Broken prev_hash link at audit entry #{row_id}",
+                }
+            recomputed = self._compute_audit_hash(
+                expected_prev,
+                float(row["timestamp"]),
+                str(row["actor"]),
+                str(row["role"]),
+                str(row["action"]),
+                str(row["resource"]),
+                str(row["service_name"]),
+                str(row.get("details_json") or "{}"),
+            )
+            if str(row.get("entry_hash") or "") != recomputed:
+                return {
+                    "valid": False,
+                    "checked_entries": len(rows),
+                    "first_tampered_id": row_id,
+                    "head_hash": head_hash,
+                    "reason": f"Entry hash mismatch (tampered row) at audit entry #{row_id}",
+                }
+            expected_prev = recomputed
+            head_hash = recomputed
+        return {
+            "valid": True,
+            "checked_entries": len(rows),
+            "first_tampered_id": None,
+            "head_hash": head_hash,
+            "reason": "Cryptographic audit chain intact",
+        }

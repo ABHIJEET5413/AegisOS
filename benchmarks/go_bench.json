@@ -1,10 +1,20 @@
 {
-  "ns_per_op": 141527,
-  "bytes_per_op": 2044,
+  "ns_per_op": 238247,
+  "bytes_per_op": 2238,
   "allocs_per_op": 27,
   "gateway_go": {
-    "ns_per_op": 91307,
-    "bytes_per_op": 14660,
-    "allocs_per_op": 195
+    "ns_per_op": 66671,
+    "bytes_per_op": 15201,
+    "allocs_per_op": 212
+  },
+  "go_ml": {
+    "vector_ns_per_op": 2247,
+    "vector_bytes_per_op": 0,
+    "vector_allocs_per_op": 0,
+    "request_ns_per_op": 5590,
+    "request_bytes_per_op": 934,
+    "request_allocs_per_op": 5,
+    "python_parity_max_feature_diff": 4.44e-16,
+    "python_parity_max_score_diff": 0.0
   }
 }

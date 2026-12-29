@@ -4,14 +4,17 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-emerald.svg" alt="License: MIT" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Version-6.0.0-cyan.svg" alt="Version 6.0.0" /></a>
+  <a href="https://github.com/ABHIJEET5413/AegisOS/releases/tag/v6.0.0"><img src="https://img.shields.io/badge/Release-v6.0.0-cyan.svg" alt="Release v6.0.0" /></a>
   <a href="docs/BENCHMARKS.md"><img src="https://img.shields.io/badge/GoTestWAF%20Full--Protocol-96.22%25%20(100%25%20API%20%C2%B7%20100%25%20TN)-22c55e.svg" alt="GoTestWAF 96.22%" /></a>
-  <a href="gateway-go"><img src="https://img.shields.io/badge/Go%20Edge%20%2B%20Coraza%20CRS%20v4-2,588%20req%2Fs%20(H2%2FH3)-00ADD8.svg" alt="Go Edge Gateway + Coraza CRS v4" /></a>
+  <a href="https://pkg.go.dev/github.com/ABHIJEET5413/AegisOS/gateway-go"><img src="https://img.shields.io/badge/Go%20Edge%20%2B%20Coraza%20CRS%20v4-2,588%20req%2Fs%20(H2%2FH3)-00ADD8.svg" alt="Go Edge Gateway + Coraza CRS v4" /></a>
   <a href="deploy/wasm"><img src="https://img.shields.io/badge/Proxy--WASM-WASI%20Edge%20Filter-654FF0.svg" alt="Proxy-WASM Filter" /></a>
-  <a href="sdk/node"><img src="https://img.shields.io/badge/npm-aegis--sdk--node-339933.svg" alt="Node.js SDK" /></a>
-  <a href="sdk/python"><img src="https://img.shields.io/badge/PyPI-aegis--sdk--python-3776AB.svg" alt="Python SDK" /></a>
+  <a href="https://www.npmjs.com/package/aegis-sdk-node"><img src="https://img.shields.io/badge/npm-aegis--sdk--node%20v6.0.0-339933.svg" alt="npm: aegis-sdk-node" /></a>
+  <a href="https://pypi.org/project/aegis-sdk-python/"><img src="https://img.shields.io/badge/PyPI-aegis--sdk--python%20v6.0.0-3776AB.svg" alt="PyPI: aegis-sdk-python" /></a>
+  <a href="https://pypi.org/project/aegis-os-cli/"><img src="https://img.shields.io/badge/PyPI-aegis--os--cli%20v6.0.0-2563eb.svg" alt="PyPI: aegis-os-cli" /></a>
+  <a href="https://pkg.go.dev/github.com/ABHIJEET5413/AegisOS/sdk/go"><img src="https://img.shields.io/badge/Go%20Reference-pkg.go.dev-00ADD8.svg" alt="Go Reference on pkg.go.dev" /></a>
   <a href="sdk/java"><img src="https://img.shields.io/badge/Java%2017-Spring%20Boot%20SDK-ED8B00.svg" alt="Java SDK" /></a>
-  <a href="deploy/helm/aegis-os"><img src="https://img.shields.io/badge/Helm-Artifact%20Hub%20Ready-326CE5.svg" alt="Helm Chart" /></a>
+  <a href="https://artifacthub.io/packages/search?ts_query_web=aegis-os"><img src="https://img.shields.io/badge/Artifact%20Hub-aegis--os%20Helm-326CE5.svg" alt="Artifact Hub Helm Chart" /></a>
+  <a href="https://github.com/ABHIJEET5413?tab=packages&repo_name=AegisOS"><img src="https://img.shields.io/badge/GHCR-7%20Signed%20Images-1f2937.svg" alt="GHCR Signed Images" /></a>
   <a href="https://abhijeet5413.github.io/AegisOS/"><img src="https://img.shields.io/badge/Docs-GitHub%20Pages-0ea5e9.svg" alt="Documentation" /></a>
 </p>
 
@@ -44,6 +47,23 @@ flowchart LR
 
 ---
 
+## Published Packages & Registries
+
+AegisOS v6.0.0 is published across official language, container, and Kubernetes registries — 100% open-source (MIT) with zero paid APIs required:
+
+| Component | Registry | Install / Pull Command |
+|---|---|---|
+| **AegisOS CLI (`aegis`)** | [PyPI (`aegis-os-cli`)](https://pypi.org/project/aegis-os-cli/) | `pip install aegis-os-cli` |
+| **Node.js / Express SDK** | [npm (`aegis-sdk-node`)](https://www.npmjs.com/package/aegis-sdk-node) | `npm install aegis-sdk-node` |
+| **Python ASGI & WSGI SDK** | [PyPI (`aegis-sdk-python`)](https://pypi.org/project/aegis-sdk-python/) | `pip install aegis-sdk-python` |
+| **Go `net/http` SDK** | [pkg.go.dev (`sdk/go`)](https://pkg.go.dev/github.com/ABHIJEET5413/AegisOS/sdk/go) | `go get github.com/ABHIJEET5413/AegisOS/sdk/go` |
+| **Go Edge Gateway (Coraza CRS v4)** | [pkg.go.dev (`gateway-go`)](https://pkg.go.dev/github.com/ABHIJEET5413/AegisOS/gateway-go) | `go get github.com/ABHIJEET5413/AegisOS/gateway-go` |
+| **Java 17 / Spring Boot 3 SDK** | [Source / Maven (`sdk/java`)](sdk/java) | `io.aegisos:aegis-sdk-java:6.0.0` |
+| **Kubernetes Helm Chart** | [Artifact Hub](https://artifacthub.io/packages/search?ts_query_web=aegis-os) · GHCR OCI | `helm upgrade --install aegis oci://ghcr.io/abhijeet5413/charts/aegis-os --version 6.0.0` |
+| **Signed Multi-Arch Containers** | [GHCR (`amd64` + `arm64`)](https://github.com/ABHIJEET5413?tab=packages&repo_name=AegisOS) | `docker pull ghcr.io/abhijeet5413/aegis-gateway-go:6.0.0` *(plus `engine`, `gateway`, `honeypot`, `dashboard`, `standalone`, `wasm` — Cosign signed + SPDX SBOMs)* |
+
+---
+
 ## 60-Second Quickstart
 
 ### Option A — High-Performance Go Edge Gateway with Embedded Coraza OWASP CRS v4 (Zero Code Changes)
@@ -59,11 +79,11 @@ AEGIS_HONEYPOT_URL=http://honeypot:5000 \
 AEGIS_GATEWAY_CONTROL_TOKEN="$AEGIS_GATEWAY_CONTROL_TOKEN" \
 ./aegis-gateway
 ```
-*(Or run natively inside Envoy/Istio/APISIX/Traefik via the **Proxy-WASM filter** in [deploy/wasm/](deploy/wasm/) or **Envoy `ext_authz`** via [deploy/envoy/envoy.yaml](deploy/envoy/envoy.yaml) / `docker compose --profile envoy up -d`.)*
+*(Or run directly via the signed container `ghcr.io/abhijeet5413/aegis-gateway-go:6.0.0`, inside Envoy/Istio/APISIX/Traefik via the **Proxy-WASM filter** in [deploy/wasm/](deploy/wasm/) / `ghcr.io/abhijeet5413/aegis-wasm:6.0.0`, or **Envoy `ext_authz`** via [deploy/envoy/envoy.yaml](deploy/envoy/envoy.yaml) / `docker compose --profile envoy up -d`.)*
 
 ### Option B — 3-Line Native Middleware SDKs (with Learned SQL AST RASP & Deterministic `failMode`)
 
-#### Node.js / Express (`aegis-sdk-node` — CJS, ESM & TypeScript)
+#### Node.js / Express (`npm install aegis-sdk-node` — CJS, ESM & TypeScript)
 ```javascript
 const express = require('express');
 const { aegisAutopilot, instrumentDb } = require('aegis-sdk-node');
@@ -75,14 +95,14 @@ app.use(aegis);
 // const pool = instrumentDb(pgPool, { dbType: 'postgres', aegis: aegis.aegis, rasp: { sqlStructureGuard: true, astLearning: true, mode: 'block' } });
 ```
 
-#### Python — FastAPI / Starlette (ASGI) & Flask / Django (WSGI)
+#### Python — FastAPI / Starlette (ASGI) & Flask / Django (WSGI) (`pip install aegis-sdk-python`)
 ```python
 from aegis_sdk import AegisMiddleware, AegisWSGIMiddleware, instrument_sqlalchemy
 app.add_middleware(AegisMiddleware, engine_url="http://engine:9000", api_key=os.environ["AEGIS_SDK_API_KEY"], service_name="orders-api", fail_mode="open")
 # Flask/Django WSGI: app.wsgi_app = AegisWSGIMiddleware(app.wsgi_app, ...)
 ```
 
-#### Go Standard `net/http` (`sdk/go` — Zero External Dependencies)
+#### Go Standard `net/http` (`go get github.com/ABHIJEET5413/AegisOS/sdk/go` — Zero External Dependencies)
 ```go
 mw, _ := aegis.New(aegis.Config{EngineURL: os.Getenv("AEGIS_ENGINE_URL"), APIKey: os.Getenv("AEGIS_SDK_API_KEY"), ServiceName: "payments-go", FailMode: "open"})
 defer mw.Close()
@@ -100,24 +120,43 @@ aegis:
   fail-mode: open
 ```
 
-### Option C — Full Platform Deployment (CLI, Docker Compose, 1-Click Cloud Sandbox, or Kubernetes Helm)
-```bash
-# 1. Bootstrap cryptographically random scoped credentials & validate config
-pip install -e .
-aegis init --service billing-api --driver docker --port 8000
-aegis doctor --config aegis.yaml --env-file .env
+### Option C — AegisOS CLI (`aegis-os-cli`), Docker Compose, 1-Click Sandbox & Kubernetes Helm
 
-# 2. Core stack (Go Edge Gateway + Coraza CRS v4 :8080, Engine :9000, Stateful Honeypot, War Room :3001)
+Install the standalone CLI from PyPI (`pip install aegis-os-cli`) to bootstrap production credentials, validate deployments, and run empirical benchmarks:
+
+```bash
+# 1. Install the AegisOS CLI from PyPI (or `pip install -e .` from source)
+pip install aegis-os-cli
+
+# 2. Bootstrap cryptographically random scoped credentials (.env) & starter multi-service aegis.yaml
+aegis init --service billing-api --driver docker --port 8000
+
+# 3. Validate YAML schema, distinct key isolation/entropy, CORS hygiene, custom rule ReDoS safety & live endpoints
+aegis doctor --config aegis.yaml --env-file .env
+aegis doctor --config aegis.yaml --env-file .env --check-live --json
+
+# 4. Run the full empirical performance & security benchmark suite
+aegis benchmark
+```
+
+**CLI Command Reference (`aegis --help`):**
+- `aegis init [--dir .] [--service api] [--driver docker|kubernetes|webhook|passive] [--port 8000] [--force]` — Generates `.env` (chmod `0600`) with distinct high-entropy scoped keys (`AEGIS_SDK_API_KEY`, `AEGIS_ADMIN_API_KEY`, `AEGIS_HONEYPOT_API_KEY`, `AEGIS_GATEWAY_CONTROL_TOKEN`, `AEGIS_JWT_SECRET`) plus a production `aegis.yaml`.
+- `aegis doctor [--config aegis.yaml] [--env-file .env] [--check-live] [--json]` — Verifies all 4 scoped credentials, rejects wildcard `*` CORS, validates service scaling/governance configs, runs linear-time ReDoS safety checks on custom regex rules, and (`--check-live`) probes Engine health/auth enforcement, Gateway control plane, Honeypot, Redis, and PostgreSQL.
+- `aegis benchmark` — Executes `benchmarks/run_benchmarks.py` for end-to-end throughput, latency, ML, and 4-layer detection verification.
+
+**Full Platform Deployment:**
+```bash
+# Core stack (Go Edge Gateway + Coraza CRS v4 :8080, Engine :9000, Stateful Honeypot, War Room :3001)
 docker compose up -d --build
 
-# 3. High-Availability stack (adds Redis 7 + Pooled PostgreSQL 16)
+# High-Availability stack (adds Redis 7 + Pooled PostgreSQL 16)
 docker compose --profile ha up -d --build
 
-# 4. Public Read-Only Live Sandbox (Docker Compose, Fly.io fly.toml, or Render Blueprint render.yaml)
+# Public Read-Only Live Sandbox (Docker Compose, Fly.io fly.toml, or Render Blueprint render.yaml)
 docker compose -f deploy/sandbox/docker-compose.sandbox.yml up -d --build
 
-# 5. Kubernetes Helm Chart (Coraza Go Edge, HTTP/3 QUIC, Envoy ext_authz, PVCs, PDB, NetworkPolicy, HPA)
-helm upgrade --install aegis deploy/helm/aegis-os \
+# Kubernetes Helm Chart directly from GHCR OCI / Artifact Hub
+helm upgrade --install aegis oci://ghcr.io/abhijeet5413/charts/aegis-os --version 6.0.0 \
   --namespace aegis-system --create-namespace \
   --set credentials.existingSecret=aegis-credentials \
   --set gateway.implementation=go \

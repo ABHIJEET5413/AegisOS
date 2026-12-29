@@ -23,7 +23,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: honeypot
-          image: ghcr.io/aegis-os/honeypot:3.0.0
+          image: ghcr.io/abhijeet5413/aegis-honeypot:7.0.0
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
@@ -106,7 +106,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: dashboard
-          image: ghcr.io/aegis-os/dashboard:3.0.0
+          image: ghcr.io/abhijeet5413/aegis-dashboard:7.0.0
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false

@@ -31,7 +31,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: engine
-          image: ghcr.io/aegis-os/engine:3.0.0
+          image: ghcr.io/abhijeet5413/aegis-engine:7.0.0
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false

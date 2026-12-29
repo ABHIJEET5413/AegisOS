@@ -23,7 +23,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: gateway
-          image: ghcr.io/aegis-os/gateway:3.0.0
+          image: ghcr.io/abhijeet5413/aegis-gateway-go:7.0.0
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false

@@ -1,7 +1,7 @@
-# Default values for aegis-os v6.0.0
+# Default values for aegis-os v7.0.0
 global:
   environment: production
-  imageRegistry: ghcr.io/abhijeet5413/aegisos
+  imageRegistry: ghcr.io/abhijeet5413
   imagePullPolicy: IfNotPresent
   imagePullSecrets: []
 
@@ -41,8 +41,8 @@ corsOrigins:
 engine:
   replicaCount: 1
   image:
-    repository: engine
-    tag: "6.0.0"
+    repository: aegis-engine
+    tag: "7.0.0"
   port: 9000
   readonlyDemo: false
   llmProvider: "none" # opt-in: none | ollama | gemini
@@ -74,11 +74,11 @@ gateway:
     action: block # block | honeypot | monitor
   replicaCount: 2
   image:
-    repository: gateway
-    tag: "6.0.0"
+    repository: aegis-gateway
+    tag: "7.0.0"
   goImage:
-    repository: gateway-go
-    tag: "6.0.0"
+    repository: aegis-gateway-go
+    tag: "7.0.0"
   proxyPort: 8080
   controlPort: 8081
   maxBodyBytes: 10485760
@@ -105,8 +105,8 @@ honeypot:
   enabled: true
   replicaCount: 2
   image:
-    repository: honeypot
-    tag: "6.0.0"
+    repository: aegis-honeypot
+    tag: "7.0.0"
   port: 5000
   resources:
     requests:
@@ -120,8 +120,8 @@ dashboard:
   enabled: true
   replicaCount: 1
   image:
-    repository: dashboard
-    tag: "6.0.0"
+    repository: aegis-dashboard
+    tag: "7.0.0"
   port: 3001
   resources:
     requests:

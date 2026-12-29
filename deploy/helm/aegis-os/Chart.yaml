@@ -36,6 +36,15 @@ annotations:
   artifacthub.io/license: MIT
   artifacthub.io/operator: "false"
   artifacthub.io/prerelease: "false"
+  artifacthub.io/images: |
+    - name: aegis-engine
+      image: ghcr.io/abhijeet5413/aegis-engine:7.0.0
+    - name: aegis-gateway-go
+      image: ghcr.io/abhijeet5413/aegis-gateway-go:7.0.0
+    - name: aegis-honeypot
+      image: ghcr.io/abhijeet5413/aegis-honeypot:7.0.0
+    - name: aegis-dashboard
+      image: ghcr.io/abhijeet5413/aegis-dashboard:7.0.0
   artifacthub.io/links: |
     - name: Documentation
       url: https://abhijeet5413.github.io/AegisOS/

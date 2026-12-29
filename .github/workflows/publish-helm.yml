@@ -1,0 +1,46 @@
+name: Publish Helm Chart to GHCR OCI
+
+on:
+  workflow_dispatch:
+    inputs:
+      chart_version:
+        description: "Chart version to package & push (defaults to Chart.yaml version)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+jobs:
+  publish-helm:
+    name: Package & Push aegis-os Helm Chart to GHCR OCI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Lint, package, and push Helm chart
+        id: helm
+        env:
+          HELM_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          INPUT_VER: ${{ inputs.chart_version }}
+        run: |
+          helm lint --strict deploy/helm/aegis-os
+          OWNER_LOWER="${REPO_OWNER,,}"
+          if [ -n "$INPUT_VER" ]; then
+            VERSION="$INPUT_VER"
+          else
+            VERSION=$(awk '/^version:/ {print $2; exit}' deploy/helm/aegis-os/Chart.yaml | tr -d '"' | tr -d '\r')
+          fi
+          echo "$HELM_REGISTRY_PASSWORD" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm package deploy/helm/aegis-os --version "$VERSION" --app-version "$VERSION"
+          CHART_TGZ="aegis-os-${VERSION}.tgz"
+          helm push "$CHART_TGZ" "oci://ghcr.io/${OWNER_LOWER}/charts"
+          echo "chart_tgz=${CHART_TGZ}" >> "$GITHUB_OUTPUT"
+      - name: Attest Helm chart archive provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ steps.helm.outputs.chart_tgz }}

@@ -517,6 +517,71 @@ func TestFlusherHijackerAnd128KBWindow(t *testing.T) {
 	}
 }
 
+func TestV6DeterministicFailModeOpenFallbackAndClosed(t *testing.T) {
+	slowEngine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(350 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer slowEngine.Close()
+
+	app := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+	// 1. FailMode="open": benign /api/login fails open (200), high-confidence SQLi blocks locally (403)!
+	mwOpen, err := New(Config{
+		EngineURL:             slowEngine.URL,
+		ServiceName:           "go-open",
+		Mode:                  "autonomous",
+		InspectTimeout:        30 * time.Millisecond,
+		FailMode:              "open",
+		DisableBackgroundSync: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mwOpen.Close()
+	hOpen := mwOpen.Handler(app)
+
+	recLogin := httptest.NewRecorder()
+	reqLogin := httptest.NewRequest(http.MethodGet, "/api/login", nil)
+	reqLogin.RemoteAddr = "10.0.0.1:1234"
+	hOpen.ServeHTTP(recLogin, reqLogin)
+	if recLogin.Code != http.StatusOK {
+		t.Fatalf("failMode=open should allow benign /api/login on timeout, got %d", recLogin.Code)
+	}
+
+	recSQLi := httptest.NewRecorder()
+	reqSQLi := httptest.NewRequest(http.MethodGet, "/api/items?q='%20UNION%20SELECT%201,2--", nil)
+	reqSQLi.RemoteAddr = "10.0.0.2:1234"
+	hOpen.ServeHTTP(recSQLi, reqSQLi)
+	if recSQLi.Code != http.StatusForbidden || recSQLi.Header().Get("X-Aegis-Fallback") != "local-signature" {
+		t.Fatalf("failMode=open MUST block high-confidence SQLi locally on timeout, got %d", recSQLi.Code)
+	}
+
+	// 2. FailMode="closed": even benign /api/login returns 503 FAIL_CLOSED on timeout!
+	mwClosed, err := New(Config{
+		EngineURL:             slowEngine.URL,
+		ServiceName:           "go-closed",
+		Mode:                  "autonomous",
+		InspectTimeout:        30 * time.Millisecond,
+		FailMode:              "closed",
+		DisableBackgroundSync: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mwClosed.Close()
+	hClosed := mwClosed.Handler(app)
+
+	recClosed := httptest.NewRecorder()
+	hClosed.ServeHTTP(recClosed, reqLogin)
+	if recClosed.Code != http.StatusServiceUnavailable || recClosed.Header().Get("X-Aegis-Decision") != "FAIL_CLOSED" {
+		t.Fatalf("failMode=closed MUST return 503 FAIL_CLOSED on timeout, got %d", recClosed.Code)
+	}
+}
+
 func BenchmarkMiddlewareFastPath(b *testing.B) {
 	mw, _ := New(Config{
 		ServiceName:           "go-bench",

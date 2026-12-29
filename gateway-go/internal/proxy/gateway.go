@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/crypto/acme/autocert"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
@@ -33,6 +34,7 @@ import (
 	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/peek"
 	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/ratelimit"
 	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/rules"
+	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/waf"
 	"github.com/ABHIJEET5413/AegisOS/gateway-go/internal/wsclient"
 )
 
@@ -103,15 +105,19 @@ type inspectResp struct {
 	HoneypotURL string  `json:"honeypot_url"`
 }
 
-// Gateway is the production AegisOS v5.0 Go Edge Gateway supporting HTTP/1.1, HTTP/2 (h2c & TLS),
-// WebSockets, gRPC passthrough, multi-service routing, and Zero-Code Edge Protection.
+// Gateway is the production AegisOS v6.0 Go Edge Gateway supporting HTTP/1.1, HTTP/2 (h2c & TLS),
+// HTTP/3 (QUIC), embedded Coraza + OWASP CRS v4, WebSockets, gRPC passthrough, multi-service routing,
+// and Zero-Code Edge Protection.
 type Gateway struct {
-	cfg           config.Config
-	trustedCIDRs  []*net.IPNet
-	metrics       *metrics.Collector
-	httpTransport *http.Transport
-	h2cTransport  *http2.Transport
-	engineClient  *http.Client
+	cfg            config.Config
+	trustedCIDRs   []*net.IPNet
+	allowedMethods map[string]struct{}
+	allowHeaderVal string
+	crsWAF         *waf.Engine
+	metrics        *metrics.Collector
+	httpTransport  *http.Transport
+	h2cTransport   *http2.Transport
+	engineClient   *http.Client
 
 	mu         sync.RWMutex
 	pools      map[string]*servicePool
@@ -120,8 +126,10 @@ type Gateway struct {
 	draining      atomic.Bool
 	proxyServer   *http.Server
 	controlServer *http.Server
+	h3Server      *http3.Server
 	proxyLn       net.Listener
 	controlLn     net.Listener
+	h3Conn        net.PacketConn
 	certReloader  *CertReloader
 
 	ctx    context.Context
@@ -157,18 +165,41 @@ func New(cfg config.Config) (*Gateway, error) {
 		IdleConnTimeout:     60 * time.Second,
 	}
 
+	allowedMap := make(map[string]struct{}, len(cfg.AllowedMethods))
+	for _, m := range cfg.AllowedMethods {
+		allowedMap[strings.ToUpper(m)] = struct{}{}
+	}
+	var crsEngine *waf.Engine
+	if cfg.CRSEnabled {
+		var wErr error
+		crsEngine, wErr = waf.New(waf.Config{
+			Enabled:          true,
+			ParanoiaLevel:    cfg.CRSParanoiaLevel,
+			AnomalyThreshold: cfg.CRSAnomalyThreshold,
+			Action:           cfg.CRSAction,
+			ExtraRulesPath:   cfg.CRSExtraRules,
+			AllowedMethods:   cfg.AllowedMethods,
+		})
+		if wErr != nil {
+			return nil, fmt.Errorf("failed initializing embedded Coraza CRS v4 WAF: %w", wErr)
+		}
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	gw := &Gateway{
-		cfg:           cfg,
-		trustedCIDRs:  ipresolver.ParseTrustedProxies(cfg.TrustedProxies),
-		metrics:       metrics.New(),
-		httpTransport: httpTr,
-		h2cTransport:  h2cTr,
-		engineClient:  &http.Client{Timeout: 4 * time.Second, Transport: engineTr},
-		pools:         make(map[string]*servicePool),
-		protectors:    make(map[string]*serviceProtector),
-		ctx:           ctx,
-		cancel:        cancel,
+		cfg:            cfg,
+		trustedCIDRs:   ipresolver.ParseTrustedProxies(cfg.TrustedProxies),
+		allowedMethods: allowedMap,
+		allowHeaderVal: strings.Join(cfg.AllowedMethods, ", "),
+		crsWAF:         crsEngine,
+		metrics:        metrics.New(),
+		httpTransport:  httpTr,
+		h2cTransport:   h2cTr,
+		engineClient:   &http.Client{Timeout: 4 * time.Second, Transport: engineTr},
+		pools:          make(map[string]*servicePool),
+		protectors:     make(map[string]*serviceProtector),
+		ctx:            ctx,
+		cancel:         cancel,
 	}
 
 	if len(cfg.InitialUpstreams) > 0 {
@@ -668,6 +699,24 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 
 	// Zero-Code Edge Protection pipeline (runs when pool.InlineProtect is enabled)
 	if protector != nil && !isBypass {
+		// 0. Strict RFC HTTP method hygiene (closes GoTestWAF `non-crud` & verb-tampering probes)
+		if isAutonomous && len(g.allowedMethods) > 0 {
+			if _, ok := g.allowedMethods[method]; !ok {
+				w.Header().Set("Allow", g.allowHeaderVal)
+				w.Header().Set("X-Request-ID", reqID)
+				w.Header().Set("X-Aegis-Decision", "BLOCKED")
+				w.Header().Set("X-Aegis-Service", svcName)
+				g.metrics.IncRuleHit()
+				writeJSON(w, http.StatusForbidden, map[string]any{
+					"error":   "Method Not Allowed",
+					"message": "HTTP method rejected by AegisOS Edge Method Enforcement",
+					"rule_id": "aegis-method-enforcement",
+				})
+				record(http.StatusForbidden, "BLOCKED", "Disallowed HTTP method "+method, "aegis-method-enforcement", 0.92, 0)
+				return
+			}
+		}
+
 		// Streaming tail inspection callback for > 144 KB multi-MB uploads (runs at EOF BEFORE upstream response commits!)
 		onStreamingTail := func(tail []byte, totalBytes int64) {
 			if len(tail) == 0 || !isAutonomous {
@@ -690,6 +739,25 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 				tailBlockedMu.Unlock()
 				return
 			}
+			if g.crsWAF != nil {
+				if crsEval := g.crsWAF.EvaluateTailChunk(clientIP, method, effectivePath, tail); crsEval.Interrupted {
+					g.metrics.IncCRSBlock()
+					dec := "BLOCKED"
+					if crsEval.Action == "honeypot" {
+						dec = "HONEYPOT"
+					}
+					tailBlockedMu.Lock()
+					tailVerdict = &inspectResp{
+						Decision:    dec,
+						ThreatScore: 0.97,
+						RuleID:      crsEval.RuleID,
+						Reason:      "Trailing payload matched " + crsEval.Message,
+						HoneypotURL: protector.ruleCache.HoneypotURL(),
+					}
+					tailBlockedMu.Unlock()
+					return
+				}
+			}
 			if protector.ruleCache.NeedsDeepInspect(effectivePath, "", tailText, clientIP, userAgent, "", contentType) {
 				v := g.inspectWithEngine(r.Context(), inspectReq{
 					ClientIP:       clientIP,
@@ -711,6 +779,28 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 					tailBlockedMu.Lock()
 					tailVerdict = v
 					tailBlockedMu.Unlock()
+				} else if v == nil {
+					if g.cfg.FailMode == "closed" {
+						g.metrics.IncFailClosed()
+						tailBlockedMu.Lock()
+						tailVerdict = &inspectResp{
+							Decision:    "BLOCKED",
+							ThreatScore: 0.9,
+							RuleID:      "aegis-fail-closed",
+							Reason:      "Engine inspect timeout in fail-closed mode",
+						}
+						tailBlockedMu.Unlock()
+					} else if sig, ok := protector.ruleCache.HasHighConfidenceLocalSignature(effectivePath, "", tailText, userAgent, ""); ok {
+						g.metrics.IncLocalFallback()
+						tailBlockedMu.Lock()
+						tailVerdict = &inspectResp{
+							Decision:    "BLOCKED",
+							ThreatScore: 0.95,
+							RuleID:      sig,
+							Reason:      "Local high-confidence fallback on Engine timeout (trailing payload)",
+						}
+						tailBlockedMu.Unlock()
+					}
 				}
 			}
 		}
@@ -781,8 +871,65 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// 5. Synchronous fail-open Engine deep inspect when pre-filter or GraphQL/gRPC triggers
-		if protector.ruleCache.NeedsDeepInspect(effectivePath, query, peekRes.InspectText, clientIP, userAgent, headersPreview, contentType) {
+		// 4b. Stage 2 (In-Process Go): Embedded Coraza WAF v3 + Official OWASP CRS v4
+		// Feeds ONLY bounded dual-window peek bytes (<= 144 KB; skips binary & gRPC bodies) so
+		// multi-MB uploads stay strictly O(1) RAM while high-confidence OWASP attacks block in-process
+		// at native Go speed with zero Python HTTP round-trip!
+		// Single-rule borderline matches from prose-ambiguous families (932/941/942/920220) escalate
+		// to Stage 3 (Engine context-aware O(n) SQLi/XSS tokenizer + rules + ML) when an Engine URL
+		// is configured, eliminating single-keyword false positives on benign natural-language queries.
+		crsBorderlineEscalate := false
+		if g.crsWAF != nil && isAutonomous {
+			var crsBody []byte
+			if !peek.IsBinaryContentType(contentType) && !strings.HasPrefix(strings.ToLower(contentType), "application/grpc") {
+				if peekRes.FullyBuffered {
+					if len(peekRes.TailBytes) > 0 {
+						crsBody = make([]byte, 0, len(peekRes.HeadBytes)+len(peekRes.TailBytes))
+						crsBody = append(crsBody, peekRes.HeadBytes...)
+						crsBody = append(crsBody, peekRes.TailBytes...)
+					} else {
+						crsBody = peekRes.HeadBytes
+					}
+				} else {
+					crsBody = peekRes.HeadBytes
+				}
+			}
+			crsEval := g.crsWAF.EvaluateRequest(r, clientIP, fullURL, crsBody, peekRes.FullyBuffered)
+			if crsEval.Interrupted {
+				if g.cfg.EngineURL != "" && !crsEval.HighConfidence {
+					// Escalate borderline single-rule prose-ambiguous hit to Engine Stage 3 for grammar adjudication
+					crsBorderlineEscalate = true
+				} else {
+					g.metrics.IncCRSBlock()
+					if crsEval.Action == "honeypot" {
+						hpURL := protector.ruleCache.HoneypotURL()
+						protector.ruleCache.TrapClient(clientIP, crsEval.Message, 15*time.Minute, hpURL)
+						st := g.proxyToHoneypot(w, r, hpURL, svcName, clientIP, sessionID, crsEval.Message, peekRes.HeadBytes)
+						record(st, "HONEYPOT", crsEval.Message, crsEval.RuleID, 0.97, 0)
+						return
+					}
+					w.Header().Set("X-Request-ID", reqID)
+					w.Header().Set("X-Aegis-Decision", "BLOCKED")
+					w.Header().Set("X-Aegis-WAF", "coraza-crs-v4")
+					w.Header().Set("X-Aegis-Service", svcName)
+					writeJSON(w, http.StatusForbidden, map[string]any{
+						"error":         "Forbidden",
+						"message":       "Blocked by AegisOS Embedded OWASP CRS v4",
+						"rule_id":       crsEval.RuleID,
+						"anomaly_score": crsEval.AnomalyScore,
+					})
+					record(http.StatusForbidden, "BLOCKED", crsEval.Message, crsEval.RuleID, 0.97, 0)
+					return
+				}
+			} else if crsEval.Matched && crsEval.Action == "monitor" {
+				// Record non-blocking CRS monitor event into Engine telemetry
+				record(http.StatusOK, "MONITOR_CRS", crsEval.Message, crsEval.RuleID, 0.75, 0)
+			}
+		}
+
+		// 5. Stage 3 (Conditional): Synchronous Engine deep inspect for Layer-2 Pure ML,
+		// Positive-Security OpenAPI 3.x, BOLA/IDOR, GraphQL/gRPC AST, and borderline CRS adjudication
+		if crsBorderlineEscalate || protector.ruleCache.NeedsDeepInspect(effectivePath, query, peekRes.InspectText, clientIP, userAgent, headersPreview, contentType) {
 			qSend := query
 			if len(qSend) > g.cfg.HeadInspectBytes {
 				qSend = qSend[:g.cfg.HeadInspectBytes]
@@ -808,6 +955,36 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 				ReplicaID:      "gateway-go",
 				ServiceName:    svcName,
 			})
+			if verdict == nil && isAutonomous {
+				// Deterministic failMode handling + local high-confidence fallback on Engine timeout
+				if g.cfg.FailMode == "closed" {
+					g.metrics.IncFailClosed()
+					w.Header().Set("X-Request-ID", reqID)
+					w.Header().Set("X-Aegis-Decision", "FAIL_CLOSED")
+					w.Header().Set("X-Aegis-Service", svcName)
+					writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+						"error":   "Service Unavailable",
+						"message": "AegisOS Engine unavailable (failMode=closed)",
+						"rule_id": "aegis-fail-closed",
+					})
+					record(http.StatusServiceUnavailable, "BLOCKED", "Engine inspect timeout (failMode=closed)", "aegis-fail-closed", 0.9, 0)
+					return
+				}
+				if sig, ok := protector.ruleCache.HasHighConfidenceLocalSignature(effectivePath, query, peekRes.InspectText, userAgent, headersPreview); ok {
+					g.metrics.IncLocalFallback()
+					w.Header().Set("X-Request-ID", reqID)
+					w.Header().Set("X-Aegis-Decision", "BLOCKED")
+					w.Header().Set("X-Aegis-Fallback", "local-signature")
+					w.Header().Set("X-Aegis-Service", svcName)
+					writeJSON(w, http.StatusForbidden, map[string]any{
+						"error":   "Forbidden",
+						"message": "Blocked by AegisOS Local High-Confidence Fallback (Engine unreachable)",
+						"rule_id": sig,
+					})
+					record(http.StatusForbidden, "BLOCKED", "Local high-confidence fallback on Engine timeout", sig, 0.95, 0)
+					return
+				}
+			}
 			if verdict != nil && isAutonomous {
 				switch verdict.Decision {
 				case "HONEYPOT":
@@ -1015,10 +1192,15 @@ func (g *Gateway) ControlHandler() http.Handler {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"status":                 status,
 				"implementation":         "gateway-go",
-				"version":                "5.0.0",
+				"version":                "6.0.0",
 				"services":               svcCount,
 				"inline_protect_default": g.cfg.InlineProtect,
 				"h2c_enabled":            g.cfg.EnableH2C,
+				"http3_enabled":          g.h3Server != nil,
+				"crs_enabled":            g.crsWAF != nil,
+				"crs_paranoia_level":     g.cfg.CRSParanoiaLevel,
+				"crs_action":             g.cfg.CRSAction,
+				"fail_mode":              g.cfg.FailMode,
 				"upstreams_total":        total,
 				"upstreams_healthy":      healthy,
 			})
@@ -1241,6 +1423,39 @@ func (g *Gateway) Start() (proxyAddr, controlAddr string, err error) {
 		return "", "", err
 	}
 
+	// Opt-in HTTP/3 (QUIC) over UDP on the same TLS port with Alt-Svc advertisement
+	if g.cfg.HTTP3Enabled && tlsCfg != nil {
+		tcpAddr := g.proxyLn.Addr().(*net.TCPAddr)
+		udpAddr := fmt.Sprintf("%s:%d", g.cfg.ProxyHost, tcpAddr.Port)
+		h3Conn, uErr := net.ListenPacket("udp", udpAddr)
+		if uErr != nil {
+			_ = g.proxyLn.Close()
+			_ = g.controlLn.Close()
+			return "", "", fmt.Errorf("failed binding HTTP/3 UDP socket on %s: %w", udpAddr, uErr)
+		}
+		g.h3Conn = h3Conn
+		h3TLS := tlsCfg.Clone()
+		h3TLS.NextProtos = []string{http3.NextProtoH3}
+		g.h3Server = &http3.Server{
+			Handler:   g.ProxyHandler(),
+			TLSConfig: h3TLS,
+			Port:      tcpAddr.Port,
+		}
+		altSvcVal := fmt.Sprintf(`h3=":%d"; ma=2592000`, tcpAddr.Port)
+		baseHandler := g.proxyServer.Handler
+		g.proxyServer.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Alt-Svc", altSvcVal)
+			baseHandler.ServeHTTP(w, r)
+		})
+		g.wg.Add(1)
+		go func() {
+			defer g.wg.Done()
+			if serr := g.h3Server.Serve(g.h3Conn); serr != nil && !errors.Is(serr, http.ErrServerClosed) && !g.draining.Load() {
+				log.Printf("[gateway-go] HTTP/3 server error: %v", serr)
+			}
+		}()
+	}
+
 	g.wg.Add(2)
 	go func() {
 		defer g.wg.Done()
@@ -1264,11 +1479,17 @@ func (g *Gateway) Start() (proxyAddr, controlAddr string, err error) {
 	return g.proxyLn.Addr().String(), g.controlLn.Addr().String(), nil
 }
 
-// Stop gracefully drains in-flight requests and closes WS/telemetry workers.
+// Stop gracefully drains in-flight requests and closes HTTP/3, HTTP/2, WS, and telemetry workers.
 func (g *Gateway) Stop(ctx context.Context) error {
 	g.draining.Store(true)
 	g.cancel()
 	var err error
+	if g.h3Server != nil {
+		_ = g.h3Server.Close()
+	}
+	if g.h3Conn != nil {
+		_ = g.h3Conn.Close()
+	}
 	if g.proxyServer != nil {
 		err = g.proxyServer.Shutdown(ctx)
 	}

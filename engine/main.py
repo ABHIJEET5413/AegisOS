@@ -230,7 +230,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
 
     app = FastAPI(
         title="AegisOS Autonomous MAPE-K Engine",
-        version="5.0.0",
+        version="6.0.0",
         description="Production Multi-Service Autonomous Cyber-Immune & Self-Healing Control Plane",
         lifespan=lifespan,
     )
@@ -268,7 +268,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         return {
             "status": "healthy",
             "service": "aegis-engine",
-            "version": "5.0.0",
+            "version": "6.0.0",
             "environment": cfg.environment,
             "readonly_demo": cfg.readonly_demo,
             "storage_backend": knowledge.backend,

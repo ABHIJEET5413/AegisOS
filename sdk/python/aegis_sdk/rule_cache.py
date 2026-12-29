@@ -358,6 +358,32 @@ class RuleCache:
                     return rule
         return None
 
+    def has_high_confidence_local_signature(
+        self,
+        path: str,
+        query_string: str,
+        body_text: str,
+        user_agent: str = "",
+        headers_preview: str = "",
+    ) -> Optional[str]:
+        """Returns a deterministic fallback rule ID ONLY on high-confidence attack signatures (never on /login or high-char-ratio heuristics)."""
+        if user_agent and SCANNER_UA_RE.search(user_agent):
+            return "local-fallback-scanner-ua"
+        raw_path = path or ""
+        combined = f"{raw_path} {query_string or ''} {body_text or ''} {user_agent or ''} {headers_preview or ''}".strip()
+        if not combined:
+            return None
+        canonical, collapsed = canonicalize_light(combined)
+        if (
+            SUSPICIOUS_LEXICAL_RE.search(canonical)
+            or (collapsed != canonical and SUSPICIOUS_LEXICAL_RE.search(collapsed))
+            or SUSPICIOUS_LEXICAL_RE.search(combined)
+        ):
+            return "local-fallback-owasp"
+        if has_suspicious_base64_token(f"{raw_path} {query_string or ''} {body_text or ''} {headers_preview or ''}"):
+            return "local-fallback-base64"
+        return None
+
     def needs_deep_inspect(
         self,
         path: str,

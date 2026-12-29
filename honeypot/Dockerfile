@@ -6,7 +6,7 @@ LABEL org.opencontainers.image.title="AegisOS Stateful Dynamic OpenAPI Shadow Ho
       org.opencontainers.image.source="https://github.com/ABHIJEET5413/AegisOS" \
       org.opencontainers.image.documentation="https://abhijeet5413.github.io/AegisOS/architecture/" \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.version="5.0.0"
+      org.opencontainers.image.version="6.0.0"
 
 WORKDIR /app
 RUN groupadd -r aegis && useradd -r -g aegis aegis

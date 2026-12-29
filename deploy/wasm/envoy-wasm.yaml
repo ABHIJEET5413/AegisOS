@@ -1,0 +1,73 @@
+static_resources:
+  listeners:
+    - name: aegis_wasm_listener
+      address:
+        socket_address:
+          address: 0.0.0.0
+          port_value: 8080
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: aegis_wasm_ingress
+                route_config:
+                  name: local_route
+                  virtual_hosts:
+                    - name: protected_backend
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/" }
+                          route: { cluster: upstream_service }
+                http_filters:
+                  - name: envoy.filters.http.wasm
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
+                      config:
+                        name: aegis_os_wasm
+                        root_id: aegis_os_root
+                        vm_config:
+                          vm_id: aegis_os_vm
+                          runtime: envoy.wasm.runtime.v8
+                          code:
+                            local:
+                              filename: /etc/envoy/aegis_filter.wasm
+                        configuration:
+                          "@type": type.googleapis.com/google.protobuf.StringValue
+                          value: |
+                            {
+                              "service_name": "envoy-wasm-service",
+                              "engine_cluster": "aegis_engine",
+                              "sdk_api_key": "REPLACE_WITH_AEGIS_SDK_API_KEY",
+                              "fail_mode": "open",
+                              "escalate_engine": true,
+                              "max_inspect_bytes": 131072,
+                              "trusted_proxies": ["10.0.0.0/8", "127.0.0.1/32"],
+                              "allowed_methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+                            }
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+    - name: upstream_service
+      connect_timeout: 2s
+      type: STRICT_DNS
+      lb_policy: ROUND_ROBIN
+      load_assignment:
+        cluster_name: upstream_service
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: upstream, port_value: 8000 }
+    - name: aegis_engine
+      connect_timeout: 1s
+      type: STRICT_DNS
+      lb_policy: ROUND_ROBIN
+      load_assignment:
+        cluster_name: aegis_engine
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: engine, port_value: 9000 }

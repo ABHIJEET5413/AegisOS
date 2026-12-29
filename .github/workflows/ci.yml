@@ -150,7 +150,7 @@ jobs:
           fi
 
   go-sdk:
-    name: Go net/http SDK & Go Edge Gateway Tests
+    name: Go SDK, Go Edge Gateway (Coraza CRS v4) & Proxy-WASM Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -163,11 +163,19 @@ jobs:
           cd sdk/go
           go vet ./...
           go test -v -race -bench=. -benchmem ./...
-      - name: Run Go Edge Gateway tests with -race and throughput benchmark
+      - name: Run Go Edge Gateway tests (all internal packages + Coraza + HTTP/3) with -race
         run: |
           cd gateway-go
           go vet ./...
-          go test -v -race -bench=. -benchmem ./...
+          go test -v -race -cover ./...
+          go test -bench=. -benchmem ./internal/proxy
+      - name: Test & compile Proxy-WASM filter (WASI wasm32)
+        run: |
+          cd deploy/wasm
+          go vet ./...
+          go test -v ./...
+          GOOS=wasip1 GOARCH=wasm go build -o /tmp/aegis_filter.wasm .
+          ls -lh /tmp/aegis_filter.wasm
 
   java-sdk:
     name: Java / Spring Boot SDK Tests (Maven / JDK 17)
@@ -206,12 +214,14 @@ jobs:
       - uses: azure/setup-helm@v4
       - name: Lint and template Helm chart
         run: |
-          helm lint deploy/helm/aegis-os
+          helm lint --strict deploy/helm/aegis-os
           helm template aegis deploy/helm/aegis-os > /tmp/rendered.yaml
           helm template aegis-ha deploy/helm/aegis-os \
             --set storage.databaseUrl=postgresql://aegis:pass@pg:5432/aegis \
             --set redis.url=redis://redis:6379/0 \
             --set engine.hpa.enabled=true \
+            --set envoyExtAuthz.enabled=true \
+            --set gateway.http3Enabled=true \
             --set ingress.enabled=true \
             --set serviceMonitor.enabled=true > /tmp/rendered-ha.yaml
       - name: Validate Docker Compose config
@@ -236,6 +246,8 @@ jobs:
             file: dashboard/Dockerfile
           - name: standalone
             file: Dockerfile.standalone
+          - name: wasm
+            file: deploy/wasm/Dockerfile
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3

@@ -26,8 +26,8 @@ func main() {
 		log.Fatalf("[gateway-go] startup error: %v", err)
 	}
 	log.Printf(
-		"[gateway-go] AegisOS v5.0 Go Edge Gateway listening on %s (h2c=%v, inline_protect=%v)",
-		pAddr, cfg.EnableH2C, cfg.InlineProtect,
+		"[gateway-go] AegisOS v6.0 Go Edge Gateway listening on %s (h2c=%v, http3=%v, inline_protect=%v, crs=%v/PL%d, fail_mode=%s)",
+		pAddr, cfg.EnableH2C, cfg.HTTP3Enabled, cfg.InlineProtect, cfg.CRSEnabled, cfg.CRSParanoiaLevel, cfg.FailMode,
 	)
 	log.Printf("[gateway-go] Authenticated control plane + Prometheus /metrics on %s", cAddr)
 

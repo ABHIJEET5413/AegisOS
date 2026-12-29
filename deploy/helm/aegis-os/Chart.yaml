@@ -1,9 +1,9 @@
 apiVersion: v2
 name: aegis-os
-description: Autonomous Cyber-Immune & Self-Healing MAPE-K Platform — Go/Node Zero-Code Edge Gateway, Envoy ext_authz, OpenAPI Positive-Security & Stateful Shadow Honeypot, BOLA/GraphQL/gRPC Guard, Code-Sink RASP, eBPF Bridge & Pure ML
+description: Autonomous Cyber-Immune & Self-Healing MAPE-K Platform — Embedded Coraza WAF v3 + OWASP CRS v4 Go Edge Gateway (HTTP/2 + HTTP/3 QUIC), Proxy-WASM Filter, Envoy ext_authz, OpenAPI Positive-Security & Stateful Shadow Honeypot, Learned SQL AST RASP, eBPF Bridge & Pure ML
 type: application
-version: 5.0.0
-appVersion: "5.0.0"
+version: 6.0.0
+appVersion: "6.0.0"
 home: https://abhijeet5413.github.io/AegisOS/
 icon: https://abhijeet5413.github.io/AegisOS/favicon.svg
 sources:
@@ -11,6 +11,10 @@ sources:
 keywords:
   - waf
   - web-application-firewall
+  - coraza
+  - owasp-crs
+  - proxy-wasm
+  - http3
   - api-security
   - rasp
   - security
@@ -41,10 +45,10 @@ annotations:
       url: https://abhijeet5413.github.io/AegisOS/benchmarks/
   artifacthub.io/changes: |
     - kind: added
-      description: High-performance Go Edge Gateway (gateway-go) with native HTTP/2 h2c, TLS hot-reload, ACME auto-TLS, and dual-window 128 KB head + 16 KB tail streaming inspection
+      description: Native in-process Coraza WAF v3 + official OWASP CRS v4 embedded inside gateway-go with O(1)-RAM bounded streaming inspection and RFC HTTP method hygiene
     - kind: added
-      description: Envoy HTTP ext_authz adapter (/api/v1/ext_authz) with ready-to-deploy Envoy config
+      description: Opt-in HTTP/3 (QUIC) listener with Alt-Svc advertisement in gateway-go and native Proxy-WASM (WASI) filter for Envoy, Istio, APISIX & Traefik
     - kind: added
-      description: Positive-Security OpenAPI 3.x request validator, BOLA/IDOR behavioral enumeration guard, and native GraphQL/gRPC/JSON-RPC parsers
-    - kind: added
-      description: Stateful multi-turn Shadow Honeypot, eBPF runtime alert bridge (Falco/Tetragon), Code-Sink RASP, Enterprise Java/Spring Boot SDK, opt-in LLM post-mortem advisor, and federated threat-intel sharing
+      description: Deterministic failMode (open/closed) with local high-confidence fallback across all 6 data planes, Learned SQL AST Baseline RASP, and full Java SDK parity
+    - kind: security
+      description: Supply-chain SPDX SBOMs, Cosign keyless image signing, and GitHub Build Provenance Attestations in release pipeline

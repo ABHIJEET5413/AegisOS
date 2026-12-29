@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aegis-sdk-python"
-version = "5.0.0"
-description = "AegisOS v5.0 Production ASGI & WSGI Middleware SDK for FastAPI, Starlette, Flask & Django — Autonomous WAF, Stateful OpenAPI Shadow Honeypot Deception, Dual-Window 128 KB + 16 KB Streaming Inspection, Code-Sink RASP & DB Health Telemetry"
+version = "6.0.0"
+description = "AegisOS v6.0 Production ASGI & WSGI Middleware SDK for FastAPI, Starlette, Flask & Django — Autonomous WAF, Stateful OpenAPI Shadow Honeypot Deception, Dual-Window 128 KB + 16 KB Streaming Inspection, Learned SQL AST Baseline RASP & Deterministic Fail-Mode"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"

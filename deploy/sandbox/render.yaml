@@ -1,0 +1,35 @@
+# AegisOS v6.0 Public Read-Only Sandbox — 1-Click Render Blueprint
+# Deploy directly from GitHub: New -> Blueprint -> select this repo & deploy/sandbox/render.yaml
+services:
+  - type: web
+    name: aegisos-sandbox
+    runtime: docker
+    dockerfilePath: ./Dockerfile.standalone
+    dockerContext: .
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: AEGIS_ENV
+        value: production
+      - key: AEGIS_READONLY_DEMO
+        value: "true"
+      - key: AEGIS_DEFAULT_DRIVER
+        value: passive
+      - key: AEGIS_LLM_PROVIDER
+        value: none
+      - key: AEGIS_FEDERATED_EXPORT_ENABLED
+        value: "false"
+      - key: ENGINE_PORT
+        value: "9000"
+      - key: DASHBOARD_PORT
+        value: "3001"
+      - key: AEGIS_SDK_API_KEY
+        generateValue: true
+      - key: AEGIS_ADMIN_API_KEY
+        generateValue: true
+      - key: AEGIS_HONEYPOT_API_KEY
+        generateValue: true
+      - key: AEGIS_JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: "https://aegisos-sandbox.onrender.com"

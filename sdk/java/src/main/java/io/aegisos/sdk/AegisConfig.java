@@ -25,6 +25,7 @@ public final class AegisConfig {
     private final int maxInspectBytes;
     private final int tailInspectBytes;
     private final Duration inspectTimeout;
+    private final String failMode; // open | closed
     private final int defaultRateLimitRpm;
     private final int maxCacheEntries;
     private final int maxCacheEntryBytes;
@@ -45,6 +46,8 @@ public final class AegisConfig {
         int tail = b.tailInspectBytes >= 0 ? b.tailInspectBytes : DEFAULT_TAIL_INSPECT_BYTES;
         this.tailInspectBytes = Math.min(65536, tail);
         this.inspectTimeout = b.inspectTimeout != null ? b.inspectTimeout : Duration.ofMillis(200);
+        String rawFm = nonEmpty(b.failMode, envOr("AEGIS_FAIL_MODE", "open")).toLowerCase();
+        this.failMode = "closed".equals(rawFm) ? "closed" : "open";
         this.defaultRateLimitRpm = b.defaultRateLimitRpm > 0 ? b.defaultRateLimitRpm : 600;
         this.maxCacheEntries = b.maxCacheEntries > 0 ? b.maxCacheEntries : 1000;
         this.maxCacheEntryBytes = b.maxCacheEntryBytes > 0 ? b.maxCacheEntryBytes : 256 * 1024;
@@ -87,6 +90,7 @@ public final class AegisConfig {
     public int getMaxInspectBytes() { return maxInspectBytes; }
     public int getTailInspectBytes() { return tailInspectBytes; }
     public Duration getInspectTimeout() { return inspectTimeout; }
+    public String getFailMode() { return failMode; }
     public int getDefaultRateLimitRpm() { return defaultRateLimitRpm; }
     public int getMaxCacheEntries() { return maxCacheEntries; }
     public int getMaxCacheEntryBytes() { return maxCacheEntryBytes; }
@@ -105,6 +109,7 @@ public final class AegisConfig {
         private int maxInspectBytes = DEFAULT_HEAD_INSPECT_BYTES;
         private int tailInspectBytes = DEFAULT_TAIL_INSPECT_BYTES;
         private Duration inspectTimeout = Duration.ofMillis(200);
+        private String failMode;
         private int defaultRateLimitRpm = 600;
         private int maxCacheEntries = 1000;
         private int maxCacheEntryBytes = 256 * 1024;
@@ -122,6 +127,7 @@ public final class AegisConfig {
         public Builder maxInspectBytes(int v) { this.maxInspectBytes = v; return this; }
         public Builder tailInspectBytes(int v) { this.tailInspectBytes = v; return this; }
         public Builder inspectTimeout(Duration v) { this.inspectTimeout = v; return this; }
+        public Builder failMode(String v) { this.failMode = v; return this; }
         public Builder defaultRateLimitRpm(int v) { this.defaultRateLimitRpm = v; return this; }
         public Builder maxCacheEntries(int v) { this.maxCacheEntries = v; return this; }
         public Builder maxCacheEntryBytes(int v) { this.maxCacheEntryBytes = v; return this; }

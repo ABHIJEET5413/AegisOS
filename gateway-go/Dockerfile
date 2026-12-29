@@ -10,15 +10,15 @@ RUN go mod tidy && CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-am
 
 FROM alpine:3.20
 LABEL org.opencontainers.image.title="AegisOS Go Edge Gateway" \
-      org.opencontainers.image.description="High-throughput Go HTTP/1.1 + HTTP/2 (h2c/TLS) + gRPC zero-code edge WAF gateway for AegisOS v5.0" \
+      org.opencontainers.image.description="High-throughput Go HTTP/1.1 + HTTP/2 (h2c/TLS) + HTTP/3 (QUIC) + embedded Coraza OWASP CRS v4 zero-code edge WAF gateway for AegisOS v6.0" \
       org.opencontainers.image.source="https://github.com/ABHIJEET5413/AegisOS" \
       org.opencontainers.image.documentation="https://abhijeet5413.github.io/AegisOS/" \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.version="5.0.0"
+      org.opencontainers.image.version="6.0.0"
 RUN apk add --no-cache ca-certificates wget && adduser -D -u 10001 aegis
 COPY --from=builder /out/aegis-gateway /usr/local/bin/aegis-gateway
 USER aegis
-EXPOSE 8080 8081
+EXPOSE 8080/tcp 8080/udp 8081/tcp
 HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
   CMD wget -qO- http://127.0.0.1:8081/health || exit 1
 ENTRYPOINT ["/usr/local/bin/aegis-gateway"]

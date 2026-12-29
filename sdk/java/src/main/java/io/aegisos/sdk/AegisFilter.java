@@ -51,6 +51,7 @@ public final class AegisFilter implements Filter, AutoCloseable {
     public RuleCache getRuleCache() { return ruleCache; }
     public ResponseCache getResponseCache() { return responseCache; }
     public RateLimiter getRateLimiter() { return rateLimiter; }
+    public void recordRaspEvent(Map<String, Object> ev) { engineClient.enqueueRaspEvent(ev); }
 
     @Override
     public void doFilter(ServletRequest rawReq, ServletResponse rawRes, FilterChain chain) throws IOException, ServletException {
@@ -72,8 +73,9 @@ public final class AegisFilter implements Filter, AutoCloseable {
         if ("/_aegis/status".equals(path)) {
             Map<String, Object> st = new LinkedHashMap<>();
             st.put("sdk", "aegis-sdk-java");
-            st.put("version", "5.0.0");
+            st.put("version", "6.0.0");
             st.put("mode", cfg.getMode());
+            st.put("fail_mode", cfg.getFailMode());
             st.put("service_name", cfg.getServiceName());
             st.put("replica_id", cfg.getReplicaId());
             st.put("ws_connected", engineClient.isWsConnected());
@@ -102,6 +104,7 @@ public final class AegisFilter implements Filter, AutoCloseable {
         String sessionId = extractSessionId(req);
         String userAgent = req.getHeader("User-Agent") != null ? req.getHeader("User-Agent") : "";
         String contentType = req.getContentType() != null ? req.getContentType() : "";
+        String headersPreview = RuleCache.extractInspectableHeaders(req);
 
         BoundedPeekRequestWrapper wrappedReq = new BoundedPeekRequestWrapper(req, cfg.getMaxInspectBytes(), cfg.getTailInspectBytes());
         String bodyText = wrappedReq.getInspectText();
@@ -154,8 +157,8 @@ public final class AegisFilter implements Filter, AutoCloseable {
             }
         }
 
-        // 5. Synchronous fail-open Engine deep inspect when pre-filter or GraphQL/gRPC triggers
-        if (ruleCache.needsDeepInspect(path, query, bodyText, clientIp, userAgent, contentType)) {
+        // 5. Synchronous Engine deep inspect with deterministic failMode + local high-confidence fallback
+        if (ruleCache.needsDeepInspect(path, query, bodyText, clientIp, userAgent, contentType, headersPreview)) {
             Map<String, Object> inspectPayload = new LinkedHashMap<>();
             inspectPayload.put("client_ip", clientIp);
             inspectPayload.put("session_id", sessionId);
@@ -164,12 +167,39 @@ public final class AegisFilter implements Filter, AutoCloseable {
             inspectPayload.put("query_string", truncate(query, cfg.getMaxInspectBytes()));
             inspectPayload.put("body_preview", truncate(bodyText, cfg.getMaxInspectBytes() + cfg.getTailInspectBytes()));
             inspectPayload.put("user_agent", truncate(userAgent, 512));
+            inspectPayload.put("headers_preview", headersPreview);
             inspectPayload.put("content_type", contentType);
             inspectPayload.put("content_length", wrappedReq.getObservedContentLength());
             inspectPayload.put("replica_id", cfg.getReplicaId());
             inspectPayload.put("service_name", cfg.getServiceName());
 
             EngineClient.InspectVerdict verdict = engineClient.inspect(inspectPayload);
+            if (verdict == null && isAutonomous) {
+                if ("closed".equals(cfg.getFailMode())) {
+                    res.setHeader("X-Aegis-Replica", cfg.getReplicaId());
+                    res.setHeader("X-Aegis-Decision", "FAIL_CLOSED");
+                    writeJson(res, 503, Map.of(
+                            "error", "Service Unavailable",
+                            "message", "AegisOS Engine unavailable (failMode=closed)",
+                            "rule_id", "aegis-fail-closed"
+                    ));
+                    recordEvent(startNs, clientIp, sessionId, method, path, query, bodyText, userAgent, contentType, wrappedReq.getObservedContentLength(), 503, "BLOCKED", "Engine inspect timeout (failMode=closed)", "aegis-fail-closed", 0.9, 0.0);
+                    return;
+                }
+                String localSig = ruleCache.hasHighConfidenceLocalSignature(path, query, bodyText, userAgent, headersPreview);
+                if (localSig != null) {
+                    res.setHeader("X-Aegis-Replica", cfg.getReplicaId());
+                    res.setHeader("X-Aegis-Decision", "BLOCKED");
+                    res.setHeader("X-Aegis-Fallback", "local-signature");
+                    writeJson(res, 403, Map.of(
+                            "error", "Forbidden",
+                            "message", "Blocked by AegisOS Local High-Confidence Fallback (Engine unreachable)",
+                            "rule_id", localSig
+                    ));
+                    recordEvent(startNs, clientIp, sessionId, method, path, query, bodyText, userAgent, contentType, wrappedReq.getObservedContentLength(), 403, "BLOCKED", "Local high-confidence fallback on Engine timeout", localSig, 0.95, 0.0);
+                    return;
+                }
+            }
             if (verdict != null && isAutonomous) {
                 switch (verdict.decision()) {
                     case "HONEYPOT" -> {

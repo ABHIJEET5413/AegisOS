@@ -123,6 +123,7 @@ class AegisWSGIMiddleware:
         replica_id: Optional[str] = None,
         mode: Optional[str] = None,
         inspect_timeout_sec: float = 0.25,
+        fail_mode: Optional[str] = None,
         trust_proxy: bool = False,
         trusted_proxies: Optional[List[str]] = None,
         max_inspect_bytes: int = 131072,
@@ -141,6 +142,8 @@ class AegisWSGIMiddleware:
         self.replica_id = replica_id or os.getenv("AEGIS_REPLICA_ID", socket.gethostname())
         self.mode = mode or os.getenv("AEGIS_MODE", "autonomous")
         self.inspect_timeout_sec = inspect_timeout_sec
+        raw_fm = (fail_mode if fail_mode is not None else os.getenv("AEGIS_FAIL_MODE", "open")).strip().lower()
+        self.fail_mode = "closed" if raw_fm == "closed" else "open"
         self.trust_proxy = bool(trust_proxy)
         self.trusted_networks = compile_trusted_proxies(trusted_proxies or [])
         raw_inspect = max_inspect_bytes if max_inspect_bytes != 131072 else int(os.getenv("AEGIS_MAX_INSPECT_BYTES", "131072"))
@@ -372,8 +375,9 @@ class AegisWSGIMiddleware:
                 "200 OK",
                 {
                     "sdk": "aegis-sdk-python-wsgi",
-                    "version": "5.0.0",
+                    "version": "6.0.0",
                     "mode": self.mode,
+                    "fail_mode": self.fail_mode,
                     "service_name": self.service_name,
                     "replica_id": self.replica_id,
                     "rules": self.rule_cache.get_stats(),
@@ -543,6 +547,34 @@ class AegisWSGIMiddleware:
                     "service_name": self.service_name,
                 }
             )
+            if verdict is None and is_autonomous:
+                if self.fail_mode == "closed":
+                    record_event(503, "BLOCKED", "Engine inspect timeout (fail_mode=closed)", rule_id="aegis-fail-closed", threat_score=0.9)
+                    return self._json_response(
+                        start_response,
+                        "503 Service Unavailable",
+                        {
+                            "error": "Service Unavailable",
+                            "message": "AegisOS Engine unavailable (fail_mode=closed)",
+                            "rule_id": "aegis-fail-closed",
+                        },
+                        extra_headers=[("X-Aegis-Decision", "FAIL_CLOSED")],
+                    )
+                local_sig = self.rule_cache.has_high_confidence_local_signature(
+                    path, query_string, body_text, user_agent=user_agent, headers_preview=headers_preview
+                )
+                if local_sig:
+                    record_event(403, "BLOCKED", "Local high-confidence fallback on Engine timeout", rule_id=local_sig, threat_score=0.95)
+                    return self._json_response(
+                        start_response,
+                        "403 Forbidden",
+                        {
+                            "error": "Forbidden",
+                            "message": "Blocked by AegisOS Local High-Confidence Fallback (Engine unreachable)",
+                            "rule_id": local_sig,
+                        },
+                        extra_headers=[("X-Aegis-Decision", "BLOCKED"), ("X-Aegis-Fallback", "local-signature")],
+                    )
             if verdict and is_autonomous:
                 dec = verdict.get("decision")
                 if dec == "HONEYPOT":

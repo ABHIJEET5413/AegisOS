@@ -1,14 +1,20 @@
-# AegisOS v5.0 Integration Guide (Go/Node Zero-Code Edge, Envoy `ext_authz`, Node, Python, Go & Java SDKs)
+# AegisOS v6.0 Integration Guide (Coraza Go Edge, Proxy-WASM, Envoy `ext_authz`, Node, Python, Go & Java SDKs)
 
-Protect **any** web application, REST API, GraphQL server, or gRPC microservice in 60 seconds using the **Go Edge Gateway (`gateway-go`)**, **Envoy `ext_authz`**, or a 3-line native SDK (**Node.js**, **Python ASGI/WSGI**, **Go `net/http`**, or **Java / Spring Boot 3**).
+Protect **any** web application, REST API, GraphQL server, or gRPC microservice in 60 seconds using the **Go Edge Gateway (`gateway-go` + Embedded Coraza OWASP CRS v4 + HTTP/3 QUIC)**, our **Proxy-WASM filter (`deploy/wasm`)**, **Envoy `ext_authz`**, or a 3-line native SDK (**Node.js**, **Python ASGI/WSGI**, **Go `net/http`**, or **Java 17 / Spring Boot 3**).
 
 ---
 
 ## 0. Zero-Code Edge Protection Mode (ANY Backend Language — Zero Code Changes)
 
-### Option A — High-Performance Go Edge Gateway (`gateway-go` — HTTP/1.1, HTTP/2 `h2c`, TLS Hot-Reload, ACME, gRPC, GraphQL)
+### Option A — High-Performance Go Edge Gateway (`gateway-go` — Embedded Coraza OWASP CRS v4, HTTP/2 `h2c`, HTTP/3 QUIC, TLS Hot-Reload, ACME, gRPC, GraphQL)
 ```bash
 GATEWAY_INLINE_PROTECT=true \
+AEGIS_CRS_ENABLED=true \
+AEGIS_CRS_PARANOIA_LEVEL=1 \
+AEGIS_CRS_ANOMALY_THRESHOLD=5 \
+AEGIS_CRS_ACTION=block \
+AEGIS_FAIL_MODE=open \
+AEGIS_ALLOWED_METHODS="GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS" \
 UPSTREAM_URL=http://your-backend:8000 \
 AEGIS_ENGINE_URL=http://engine:9000 \
 AEGIS_SDK_API_KEY="$AEGIS_SDK_API_KEY" \
@@ -16,12 +22,15 @@ AEGIS_HONEYPOT_URL=http://honeypot:5000 \
 AEGIS_GATEWAY_CONTROL_TOKEN="$AEGIS_GATEWAY_CONTROL_TOKEN" \
 ./aegis-gateway
 ```
-Multi-service routing is configured via `AEGIS_ROUTES` (inline JSON/YAML or file path) or `POST :8081/upstreams`. Every protected route gets dual-window **`128 KB head + 16 KB tail`** O(1)-RAM streaming inspection, anti-IP-spoofing, sliding-window rate limiting, safe HTTP caching, WS `/ws/sdk` rule hot-push, silent Shadow Honeypot proxying, and `/metrics`.
+Multi-service routing is configured via `AEGIS_ROUTES` (inline JSON/YAML or file path) or `POST :8081/upstreams`. Every protected route gets **in-process Coraza WAF v3 + OWASP CRS v4** with Two-Tier Hybrid Consensus, dual-window **`128 KB head + 16 KB tail`** O(1)-RAM streaming inspection, deterministic `failMode` (`open` + local high-confidence fallback or `closed` 503), anti-IP-spoofing, sliding-window rate limiting, safe HTTP caching, WS `/ws/sdk` rule hot-push, silent Shadow Honeypot proxying, optional UDP HTTP/3 (`AEGIS_HTTP3_ENABLED=true`), and `/metrics`.
 
-### Option B — Envoy `ext_authz` Integration (`deploy/envoy/`)
+### Option B — Native `proxy-wasm` Filter (`deploy/wasm/` — Envoy, Istio, APISIX & Traefik)
+Build or pull `aegis_filter.wasm` (`GOOS=wasip1 GOARCH=wasm go build`) and attach it directly to your Envoy/Istio/APISIX/Traefik HTTP filter chain. See [deploy/wasm/README.md](../deploy/wasm/README.md) and [deploy/wasm/envoy-wasm.yaml](../deploy/wasm/envoy-wasm.yaml).
+
+### Option C — Envoy `ext_authz` Integration (`deploy/envoy/`)
 Wire Envoy's `envoy.filters.http.ext_authz` HTTP filter to `http://engine:9000/api/v1/ext_authz` with `X-Aegis-SDK-Key` header. See [deploy/envoy/README.md](../deploy/envoy/README.md) and [deploy/envoy/envoy.yaml](../deploy/envoy/envoy.yaml) for the ready-to-run configuration.
 
-### Option C — Node.js Streaming Gateway (`gateway/server.js`)
+### Option D — Node.js Streaming Gateway (`gateway/server.js`)
 ```bash
 GATEWAY_INLINE_PROTECT=true \
 INITIAL_UPSTREAMS=http://your-backend:8000 \

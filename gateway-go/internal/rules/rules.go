@@ -128,15 +128,30 @@ var (
 
 	scannerUARe     = regexp.MustCompile(`(?i)sqlmap|nikto|acunetix|nessus|masscan|hydra|dirbuster|nuclei|wfuzz|gobuster|openvas|ffuf|fuzz faster|burpcollaborator|interact\.sh|oastify|\.nasl`)
 	sensitivePathRe = regexp.MustCompile(`(?i)^/(?:api/(?:v\d+/)?)?(?:login|signin|auth|admin|token|register|password)`)
+	nestedQuantRe = regexp.MustCompile(`\([^)]*[+*][^)]*\)[+*?]`)
 )
 
-// matchAnySuspicious runs compact DFA-safe RE2 matchers with an O(n) zero-alloc ASCII pre-screen.
-func matchAnySuspicious(text string) bool {
-	if text == "" {
+// IsReDoSSafe enforces linear-time regex discipline (Go RE2 is already linear-time, and rejecting
+// nested quantifiers/backreferences ensures cross-SDK portability with JS/Python/Java engines).
+func IsReDoSSafe(pattern string) bool {
+	if pattern == "" || len(pattern) > 512 {
 		return false
 	}
-	// Ultra-fast O(n) zero-alloc pre-screen: clean ASCII paths/queries like `/api/v1/items?page=1`
-	// contain NONE of the structural/attack trigger characters and return false in ~100ns!
+	if nestedQuantRe.MatchString(pattern) {
+		return false
+	}
+	if strings.Contains(pattern, `(?<=`) || strings.Contains(pattern, `(?<!`) || strings.Contains(pattern, `\1`) {
+		return false
+	}
+	_, err := regexp.Compile("(?i)" + pattern)
+	return err == nil
+}
+
+// matchHighConfidenceCategory returns the deterministic local signature category if matched.
+func matchHighConfidenceCategory(text string) (string, bool) {
+	if text == "" {
+		return "", false
+	}
 	hasTrigger := strings.ContainsAny(text, `'"<>;|`+"`"+`${}()\%\r\n:+`) ||
 		strings.Contains(text, "..") ||
 		strings.Contains(text, "/*") ||
@@ -156,14 +171,30 @@ func matchAnySuspicious(text string) bool {
 		strings.Contains(text, "ClassLoader") ||
 		strings.Contains(text, "on") && strings.ContainsRune(text, '=')
 	if !hasTrigger {
-		return false
+		return "", false
 	}
-	return reSQLi.MatchString(text) ||
-		reXSS.MatchString(text) ||
-		reLFI.MatchString(text) ||
-		reCmdAndRCE.MatchString(text) ||
-		reSSRFAndProto.MatchString(text) ||
-		reInjectionMisc.MatchString(text)
+	switch {
+	case reSQLi.MatchString(text):
+		return "local-fallback-sqli", true
+	case reXSS.MatchString(text):
+		return "local-fallback-xss", true
+	case reLFI.MatchString(text):
+		return "local-fallback-lfi", true
+	case reCmdAndRCE.MatchString(text):
+		return "local-fallback-rce", true
+	case reSSRFAndProto.MatchString(text):
+		return "local-fallback-ssrf-proto", true
+	case reInjectionMisc.MatchString(text):
+		return "local-fallback-owasp", true
+	default:
+		return "", false
+	}
+}
+
+// matchAnySuspicious runs compact DFA-safe RE2 matchers with an O(n) zero-alloc ASCII pre-screen.
+func matchAnySuspicious(text string) bool {
+	_, ok := matchHighConfidenceCategory(text)
+	return ok
 }
 
 // ExtractInspectableHeaders collects non-standard headers (Cookies, Referer, custom X-*) up to 2 KB.
@@ -452,6 +483,9 @@ func (rc *RuleCache) upsertLocked(r Rule) {
 	if r.Status != "" && r.Status != "active" {
 		return
 	}
+	if !IsReDoSSafe(r.Pattern) {
+		return
+	}
 	compiled, err := regexp.Compile("(?i)" + r.Pattern)
 	if err != nil {
 		return
@@ -646,6 +680,52 @@ func (rc *RuleCache) NeedsDeepInspect(path, query, bodyText, clientIP, userAgent
 		return true
 	}
 	return false
+}
+
+// HasHighConfidenceLocalSignature returns (ruleID, true) ONLY when a deterministic attack signature
+// matched locally (never on ambiguous path heuristics like /login or /graphql), enabling safe local
+// fallback blocking when Engine /api/v1/inspect times out even in failMode="open".
+func (rc *RuleCache) HasHighConfidenceLocalSignature(path, query, bodyText, userAgent, headersPreview string) (string, bool) {
+	if userAgent != "" && scannerUARe.MatchString(userAgent) {
+		return "local-fallback-scanner-ua", true
+	}
+	if strings.Contains(path, "..") || strings.ContainsRune(path, '%') || strings.ContainsRune(path, '\\') {
+		pCanon, _ := CanonicalizeLight(path)
+		pFold := strings.ReplaceAll(pCanon, "\\", "/")
+		if strings.Contains(pFold, "/../") || strings.HasSuffix(pFold, "/..") || strings.HasPrefix(pFold, "../") {
+			return "local-fallback-path-traversal", true
+		}
+	}
+	combined := path
+	if query != "" {
+		combined += "?" + query
+	}
+	if bodyText != "" {
+		combined += " " + bodyText
+	}
+	if headersPreview != "" {
+		combined += " " + headersPreview
+	}
+	if sig, ok := matchHighConfidenceCategory(combined); ok {
+		return sig, true
+	}
+	if strings.ContainsAny(combined, "%+&\\/*$\x00;") {
+		c1, c2 := CanonicalizeLight(combined)
+		if c1 != combined {
+			if sig, ok := matchHighConfidenceCategory(c1); ok {
+				return sig, true
+			}
+		}
+		if c2 != c1 {
+			if sig, ok := matchHighConfidenceCategory(c2); ok {
+				return sig, true
+			}
+		}
+	}
+	if hasSuspiciousBase64(combined) {
+		return "local-fallback-base64-payload", true
+	}
+	return "", false
 }
 
 func (rc *RuleCache) Stats() (active, trapped, blocked int, hits int64) {

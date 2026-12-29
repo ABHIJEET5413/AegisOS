@@ -335,6 +335,197 @@ func TestGatewayGoH2CAndSafeCacheAndCertHotReload(t *testing.T) {
 	}
 }
 
+func TestGatewayGoEmbeddedCorazaMethodEnforcementFailModeAndHTTP3(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer upstream.Close()
+
+	// Slow/unresponsive Engine to exercise deterministic failMode open+fallback vs closed
+	slowEngine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(400 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer slowEngine.Close()
+
+	// 1. Embedded Coraza CRS v4 PL1 + Method Enforcement + HTTP/3 (QUIC) over TLS
+	tmpDir := t.TempDir()
+	certFile := filepath.Join(tmpDir, "h3.crt")
+	keyFile := filepath.Join(tmpDir, "h3.key")
+	writeSelfSigned(t, certFile, keyFile)
+
+	gwH3, err := proxy.New(config.Config{
+		Environment:           "development",
+		ProxyHost:             "127.0.0.1",
+		ProxyPort:             0,
+		ControlHost:           "127.0.0.1",
+		ControlPort:           0,
+		ControlToken:          "h3-tok",
+		EngineURL:             slowEngine.URL,
+		InspectTimeout:        40 * time.Millisecond,
+		InlineProtect:         true,
+		CRSEnabled:            true,
+		CRSParanoiaLevel:      1,
+		CRSAnomalyThreshold:   5,
+		CRSAction:             "block",
+		FailMode:              "open",
+		TLSCertFile:           certFile,
+		TLSKeyFile:            keyFile,
+		HTTP3Enabled:          true,
+		DisableBackgroundSync: true,
+		InitialUpstreams:      []string{upstream.URL},
+	})
+	if err != nil {
+		t.Fatalf("new h3+coraza gw: %v", err)
+	}
+	pAddr, cAddr, err := gwH3.Start()
+	if err != nil {
+		t.Fatalf("start h3+coraza gw: %v", err)
+	}
+
+	tlsClient := &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+	}
+
+	// Control /health reports version 6.0.0, crs_enabled=true, http3_enabled=true
+	hResp, err := http.Get("http://" + cAddr + "/health")
+	if err != nil {
+		t.Fatalf("health req: %v", err)
+	}
+	var healthJSON map[string]any
+	_ = json.NewDecoder(hResp.Body).Decode(&healthJSON)
+	hResp.Body.Close()
+	if healthJSON["crs_enabled"] != true || healthJSON["http3_enabled"] != true || healthJSON["version"] != "6.0.0" {
+		t.Fatalf("unexpected health metadata: %+v", healthJSON)
+	}
+
+	// Benign HTTPS GET advertises Alt-Svc h3 header and succeeds (0% FP at PL1)
+	rOk, err := tlsClient.Get("https://" + pAddr + "/api/users?search=O%27Brien")
+	if err != nil {
+		t.Fatalf("https benign get: %v", err)
+	}
+	_, _ = io.ReadAll(rOk.Body)
+	rOk.Body.Close()
+	if rOk.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on benign O'Brien query, got %d", rOk.StatusCode)
+	}
+	if alt := rOk.Header.Get("Alt-Svc"); !strings.Contains(alt, `h3=":`) {
+		t.Fatalf("expected Alt-Svc HTTP/3 header, got %q", alt)
+	}
+
+	// Embedded Coraza blocks SQLi IN-PROCESS without calling slowEngine!
+	t0 := time.Now()
+	rSQLi, err := tlsClient.Get("https://" + pAddr + "/api/items?id=1%20UNION%20SELECT%201,2,3--")
+	if err != nil {
+		t.Fatalf("https sqli: %v", err)
+	}
+	_, _ = io.ReadAll(rSQLi.Body)
+	rSQLi.Body.Close()
+	if rSQLi.StatusCode != http.StatusForbidden || rSQLi.Header.Get("X-Aegis-WAF") != "coraza-crs-v4" {
+		t.Fatalf("expected in-process Coraza 403 block, got status=%d waf=%q", rSQLi.StatusCode, rSQLi.Header.Get("X-Aegis-WAF"))
+	}
+	if time.Since(t0) > 250*time.Millisecond {
+		t.Fatalf("in-process Coraza should not wait on slowEngine!")
+	}
+
+	// Non-CRUD bogus HTTP method rejected cleanly with 403 + Allow header
+	reqBadMethod, _ := http.NewRequest("FOOBAR", "https://"+pAddr+"/api/items", nil)
+	rMethod, err := tlsClient.Do(reqBadMethod)
+	if err != nil {
+		t.Fatalf("bad method req: %v", err)
+	}
+	rMethod.Body.Close()
+	if rMethod.StatusCode != http.StatusForbidden || rMethod.Header.Get("Allow") == "" {
+		t.Fatalf("expected 403 + Allow on FOOBAR method, got %d", rMethod.StatusCode)
+	}
+
+	// Graceful shutdown closes HTTP/3 UDP socket + HTTPS cleanly
+	if err := gwH3.Stop(context.Background()); err != nil {
+		t.Fatalf("graceful stop h3 gw: %v", err)
+	}
+
+	// 2. Deterministic failMode=open local high-confidence fallback vs failMode=closed (503) when CRS disabled
+	gwOpen, err := proxy.New(config.Config{
+		Environment:           "development",
+		ProxyHost:             "127.0.0.1",
+		ProxyPort:             0,
+		ControlHost:           "127.0.0.1",
+		ControlPort:           0,
+		ControlToken:          "open-tok",
+		EngineURL:             slowEngine.URL,
+		InspectTimeout:        30 * time.Millisecond,
+		InlineProtect:         true,
+		CRSEnabled:            false,
+		FailMode:              "open",
+		DisableBackgroundSync: true,
+		InitialUpstreams:      []string{upstream.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pOpen, _, err := gwOpen.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gwOpen.Stop(context.Background()) }()
+
+	// Benign /api/login times out -> fails OPEN (200)
+	rLoginOpen, err := http.Get("http://" + pOpen + "/api/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rLoginOpen.Body.Close()
+	if rLoginOpen.StatusCode != http.StatusOK {
+		t.Fatalf("failMode=open should allow benign /api/login on timeout, got %d", rLoginOpen.StatusCode)
+	}
+	// Confirmed SQLi times out -> local high-confidence fallback BLOCKS (403)!
+	rSqliFallback, err := http.Get("http://" + pOpen + "/api/items?q=%27%20UNION%20SELECT%201,2--")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rSqliFallback.Body.Close()
+	if rSqliFallback.StatusCode != http.StatusForbidden || rSqliFallback.Header.Get("X-Aegis-Fallback") != "local-signature" {
+		t.Fatalf("failMode=open MUST block high-confidence SQLi locally on Engine timeout, got %d", rSqliFallback.StatusCode)
+	}
+
+	// failMode=closed -> even benign /api/login returns 503 FAIL_CLOSED on timeout!
+	gwClosed, err := proxy.New(config.Config{
+		Environment:           "development",
+		ProxyHost:             "127.0.0.1",
+		ProxyPort:             0,
+		ControlHost:           "127.0.0.1",
+		ControlPort:           0,
+		ControlToken:          "closed-tok",
+		EngineURL:             slowEngine.URL,
+		InspectTimeout:        30 * time.Millisecond,
+		InlineProtect:         true,
+		CRSEnabled:            false,
+		FailMode:              "closed",
+		DisableBackgroundSync: true,
+		InitialUpstreams:      []string{upstream.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pClosed, _, err := gwClosed.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gwClosed.Stop(context.Background()) }()
+
+	rClosed, err := http.Get("http://" + pClosed + "/api/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rClosed.Body.Close()
+	if rClosed.StatusCode != http.StatusServiceUnavailable || rClosed.Header.Get("X-Aegis-Decision") != "FAIL_CLOSED" {
+		t.Fatalf("failMode=closed MUST return 503 FAIL_CLOSED on Engine timeout, got %d", rClosed.StatusCode)
+	}
+}
+
 func writeSelfSigned(t *testing.T, certPath, keyPath string) {
 	t.Helper()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

@@ -291,10 +291,11 @@ uvicorn.run(app, host="127.0.0.1", port=int(os.environ["BENCH_PORT"]), log_level
 
 async def benchmark_go_vs_node_gateway(engine_url: str, sdk_key: str) -> Dict[str, Any]:
     """
-    Live head-to-head apples-to-apples throughput & latency comparison:
-    AegisOS Go Edge Gateway (gateway-go) vs Node.js Streaming Gateway (gateway/server.js),
-    both running in Zero-Code Edge Protection Mode (GATEWAY_INLINE_PROTECT=true) fronting
-    the exact same bare HTTP backend under 2,000 concurrent keep-alive requests (concurrency=32).
+    Live head-to-head apples-to-apples throughput & latency comparison across 3 edge modes:
+      1. Go Edge Gateway (`gateway-go`) WITH embedded Coraza WAF v3 + OWASP CRS v4 (PL1) ON (v6.0 default)
+      2. Go Edge Gateway (`gateway-go`) WITHOUT Coraza (native fast-path only)
+      3. Node.js Streaming Gateway (`gateway/server.js`) in Zero-Code Edge Protection Mode
+    All fronting the exact same bare HTTP backend under 2,000 concurrent keep-alive requests (concurrency=32).
     """
     import platform
     is_win = platform.system().lower().startswith("win")
@@ -321,12 +322,14 @@ const agent = new http.Agent({ keepAlive: true, maxSockets: conc });
 function one(i) {
   return new Promise((resolve, reject) => {
     const t0 = performance.now();
+    const clientIp = `10.88.${Math.floor((i % 2000) / 200) + 1}.${(i % 200) + 1}`;
     const req = http.request(
       {
         hostname: u.hostname,
         port: Number(u.port),
         path: `/api/v1/items?page=${(i % 10) + 1}`,
         method: 'GET',
+        headers: { 'X-Forwarded-For': clientIp },
         agent,
       },
       (res) => {
@@ -391,13 +394,14 @@ function one(i) {
                 "AEGIS_ENGINE_URL": engine_url,
                 "AEGIS_SDK_API_KEY": sdk_key,
                 "AEGIS_SERVICE_NAME": "bench-gw-node",
+                "TRUSTED_PROXIES": "127.0.0.1/32",
                 "GATEWAY_DEFAULT_RATE_LIMIT_RPM": "100000",
             }
         ),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    p_go_gw = subprocess.Popen(
+    p_go_gw_nocrs = subprocess.Popen(
         [str(gw_bin)],
         env=_clean_env(
             {
@@ -409,8 +413,34 @@ function one(i) {
                 "AEGIS_GATEWAY_CONTROL_TOKEN": "bench-gw-go-tok",
                 "UPSTREAM_URL": "http://127.0.0.1:4820",
                 "GATEWAY_INLINE_PROTECT": "true",
+                "AEGIS_CRS_ENABLED": "false",
                 "AEGIS_ENGINE_URL": engine_url,
                 "AEGIS_SDK_API_KEY": sdk_key,
+                "TRUSTED_PROXIES": "127.0.0.1/32",
+                "GATEWAY_DEFAULT_RATE_LIMIT_RPM": "100000",
+            }
+        ),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    p_go_gw_crs = subprocess.Popen(
+        [str(gw_bin)],
+        env=_clean_env(
+            {
+                "AEGIS_ENV": "production",
+                "GATEWAY_HOST": "127.0.0.1",
+                "GATEWAY_PORT": "4825",
+                "GATEWAY_CONTROL_HOST": "127.0.0.1",
+                "GATEWAY_CONTROL_PORT": "4826",
+                "AEGIS_GATEWAY_CONTROL_TOKEN": "bench-gw-go-crs-tok",
+                "UPSTREAM_URL": "http://127.0.0.1:4820",
+                "GATEWAY_INLINE_PROTECT": "true",
+                "AEGIS_CRS_ENABLED": "true",
+                "AEGIS_CRS_PARANOIA_LEVEL": "1",
+                "AEGIS_CRS_ANOMALY_THRESHOLD": "5",
+                "AEGIS_ENGINE_URL": engine_url,
+                "AEGIS_SDK_API_KEY": sdk_key,
+                "TRUSTED_PROXIES": "127.0.0.1/32",
                 "GATEWAY_DEFAULT_RATE_LIMIT_RPM": "100000",
             }
         ),
@@ -421,6 +451,7 @@ function one(i) {
         _wait_http("http://127.0.0.1:4820/api/v1/items")
         _wait_http("http://127.0.0.1:4822/health")
         _wait_http("http://127.0.0.1:4824/health")
+        _wait_http("http://127.0.0.1:4826/health")
 
         r_node = subprocess.run(
             ["node", "-e", load_script],
@@ -432,7 +463,7 @@ function one(i) {
         )
         node_gw = json.loads(r_node.stdout.strip().splitlines()[-1])
 
-        r_go = subprocess.run(
+        r_go_nocrs = subprocess.run(
             ["node", "-e", load_script],
             env=_clean_env({"TARGET_URL": "http://127.0.0.1:4823", "TOTAL_REQS": "2000", "CONCURRENCY": "32"}),
             capture_output=True,
@@ -440,17 +471,34 @@ function one(i) {
             check=True,
             timeout=30,
         )
-        go_gw = json.loads(r_go.stdout.strip().splitlines()[-1])
+        go_gw_nocrs = json.loads(r_go_nocrs.stdout.strip().splitlines()[-1])
+
+        r_go_crs = subprocess.run(
+            ["node", "-e", load_script],
+            env=_clean_env({"TARGET_URL": "http://127.0.0.1:4825", "TOTAL_REQS": "2000", "CONCURRENCY": "32"}),
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        go_gw_crs = json.loads(r_go_crs.stdout.strip().splitlines()[-1])
     finally:
-        for p in (p_go_gw, p_node_gw, p_up):
+        for p in (p_go_gw_crs, p_go_gw_nocrs, p_node_gw, p_up):
             p.terminate()
             try:
                 p.wait(timeout=3)
             except Exception:
                 p.kill()
 
-    speedup = round(go_gw["rps"] / max(1.0, node_gw["rps"]), 2)
-    return {"node_gateway": node_gw, "go_gateway": go_gw, "throughput_speedup_x": speedup}
+    speedup_crs = round(go_gw_crs["rps"] / max(1.0, node_gw["rps"]), 2)
+    speedup_nocrs = round(go_gw_nocrs["rps"] / max(1.0, node_gw["rps"]), 2)
+    return {
+        "node_gateway": node_gw,
+        "go_gateway": go_gw_nocrs,
+        "go_gateway_coraza": go_gw_crs,
+        "throughput_speedup_x": speedup_nocrs,
+        "coraza_speedup_vs_node_x": speedup_crs,
+    }
 
 
 async def benchmark_engine_concurrency(engine_url: str, sdk_key: str) -> Dict[str, Any]:
@@ -1054,6 +1102,7 @@ def write_benchmarks_md(data: Dict[str, Any], out_path: Path) -> None:
     if gw_cmp:
         ng = gw_cmp["node_gateway"]
         gg = gw_cmp["go_gateway"]
+        gg_crs = gw_cmp.get("go_gateway_coraza")
         gw_go_bench_note = ""
         if go_bench_file.is_file():
             try:
@@ -1062,27 +1111,34 @@ def write_benchmarks_md(data: Dict[str, Any], out_path: Path) -> None:
                     gw_go_bench_note = f" (`go test -bench=.`: **{round(gb2['ns_per_op']/1_000_000.0, 3)} ms/op**, `{gb2['bytes_per_op']:,} B/op`)"
             except Exception:
                 pass
+        crs_row = ""
+        if gg_crs:
+            crs_row = (
+                f"\n| **Go Edge Gateway + Coraza CRS v4 PL1 (`gateway-go`, v6.0 default)** | "
+                f"**{gg_crs['rps']} req/s** | **{gg_crs['mean_ms']} ms** | **{gg_crs['p50_ms']} ms** | **{gg_crs['p95_ms']} ms** | **{gg_crs['p99_ms']} ms** | "
+                f"In-Process OWASP CRS v4 PL1 · HTTP/2 `h2c` · HTTP/3 QUIC · TLS · gRPC |"
+            )
         gw_section = f"""
 ---
 
-## 1b. Go Edge Gateway (`gateway-go`) vs Node.js Gateway (`gateway/`) — Live Zero-Code Edge Comparison
+## 1b. Go Edge Gateway (`gateway-go` + Coraza CRS v4 vs Fast-Path) vs Node.js Gateway (`gateway/`)
 
 Head-to-head apples-to-apples benchmark: **2,000 concurrent keep-alive requests** (`concurrency = 32`) in Zero-Code Edge Protection Mode (`GATEWAY_INLINE_PROTECT=true`, dual-window 128 KB head + 16 KB tail inspection) fronting the exact same bare HTTP backend:
 
-| Edge Gateway Implementation | Throughput (RPS) | Mean Latency | p50 Latency | p95 Latency | p99 Latency | Protocol Support |
-|---|---:|---:|---:|---:|---:|---|
-| **Go Edge Gateway (`gateway-go`)** | **{gg['rps']} req/s** | **{gg['mean_ms']} ms** | **{gg['p50_ms']} ms** | **{gg['p95_ms']} ms** | **{gg['p99_ms']} ms** | HTTP/1.1 · HTTP/2 `h2c` · TLS Hot-Reload · ACME · gRPC · WS{gw_go_bench_note} |
+| Edge Gateway Implementation | Throughput (RPS) | Mean Latency | p50 Latency | p95 Latency | p99 Latency | Protocol & WAF Support |
+|---|---:|---:|---:|---:|---:|---|{crs_row}
+| **Go Edge Gateway Fast-Path (`gateway-go`, Coraza OFF)** | **{gg['rps']} req/s** | **{gg['mean_ms']} ms** | **{gg['p50_ms']} ms** | **{gg['p95_ms']} ms** | **{gg['p99_ms']} ms** | HTTP/1.1 · HTTP/2 `h2c` · HTTP/3 QUIC · TLS Hot-Reload · ACME · gRPC · WS{gw_go_bench_note} |
 | **Node.js Gateway (`gateway/`)** | {ng['rps']} req/s | {ng['mean_ms']} ms | {ng['p50_ms']} ms | {ng['p95_ms']} ms | {ng['p99_ms']} ms | HTTP/1.1 · WebSockets · SSE |
-| **Go vs Node Speedup** | **{gw_cmp['throughput_speedup_x']}x throughput** | — | — | — | — | — |
+| **Go vs Node Speedup** | **{gw_cmp['throughput_speedup_x']}x fast-path** ({gw_cmp.get('coraza_speedup_vs_node_x', gw_cmp['throughput_speedup_x'])}x with Coraza PL1) | — | — | — | — | — |
 """
 
     num_feat = det["num_features"]
     zd_stats = det["per_category"].get("Attack: Zero-Day Behavioral Outliers", {})
     zd_ml_rec = round((zd_stats.get("ml_tp", 0) / max(1, zd_stats.get("total", 1))) * 100.0, 1)
 
-    md = f"""# AegisOS v5.0 — Empirical Performance & Scientifically Honest Security Benchmarks
+    md = f"""# AegisOS v6.0 — Empirical Performance & Scientifically Honest Security Benchmarks
 
-> All metrics below were measured live on this workstation against **AegisOS v5.0** (**Go Edge Gateway `gateway-go`** with HTTP/2 `h2c` & dual-window 128 KB head + 16 KB tail peek, Envoy `ext_authz`, Positive-Security OpenAPI 3.x validator, BOLA/IDOR behavioral guard, native GraphQL/gRPC/JSON-RPC parsers, Code-Sink RASP, Enterprise Java/Spring Boot SDK, Stateful Multi-Turn Shadow Honeypot, eBPF Falco/Tetragon bridge, **{num_feat}-feature 100% pure unsupervised `IsolationForest` with zero regex/tokenizer leakage**, compiled lock-free tree traversal, pooled PostgreSQL / SQLite WAL, and Redis HA sync).
+> All metrics below were measured live on this workstation against **AegisOS v6.0** (**Go Edge Gateway `gateway-go`** with **embedded in-process Coraza WAF v3 + official OWASP CRS v4 (PL1)**, RFC HTTP method hygiene, HTTP/2 `h2c` + opt-in HTTP/3 QUIC, dual-window 128 KB head + 16 KB tail O(1)-RAM peek, native `proxy-wasm` WASI filter, deterministic `failMode` with local high-confidence fallback, Envoy `ext_authz`, Positive-Security OpenAPI 3.x validator, BOLA/IDOR behavioral guard, native GraphQL/gRPC/JSON-RPC parsers, Learned SQL AST Baseline RASP, Enterprise Java 17 / Spring Boot SDK, Stateful Multi-Turn Shadow Honeypot, eBPF Falco/Tetragon bridge, **{num_feat}-feature 100% pure unsupervised `IsolationForest` with zero regex/tokenizer leakage**, compiled lock-free tree traversal, pooled PostgreSQL / SQLite WAL, and Redis HA sync).
 
 ---
 
@@ -1218,12 +1274,12 @@ async def main() -> None:
             py_res = await benchmark_python_sdk("http://127.0.0.1:9195", sdk_key)
             print("   Python SDK overhead (mean):", py_res["overhead_mean_ms"], "ms | 1.5MB:", py_res["streaming_1_5mb_ms"], "ms")
 
-            print("[bench] 2b/5 Comparing Go Edge Gateway (gateway-go) vs Node Gateway (gateway/)...")
+            print("[bench] 2b/5 Comparing Go Edge Gateway (Coraza CRS v4 ON vs OFF) vs Node Gateway (gateway/)...")
             gw_cmp = await benchmark_go_vs_node_gateway("http://127.0.0.1:9195", sdk_key)
             print(
-                f"   Go Edge Gateway: {gw_cmp['go_gateway']['rps']} req/s (p50={gw_cmp['go_gateway']['p50_ms']}ms, p95={gw_cmp['go_gateway']['p95_ms']}ms) | "
-                f"Node Gateway: {gw_cmp['node_gateway']['rps']} req/s (p50={gw_cmp['node_gateway']['p50_ms']}ms, p95={gw_cmp['node_gateway']['p95_ms']}ms) | "
-                f"Speedup: {gw_cmp['throughput_speedup_x']}x"
+                f"   Go Edge + Coraza CRS v4 PL1: {gw_cmp['go_gateway_coraza']['rps']} req/s (p50={gw_cmp['go_gateway_coraza']['p50_ms']}ms, p95={gw_cmp['go_gateway_coraza']['p95_ms']}ms) | "
+                f"Go Edge Fast-Path (CRS OFF): {gw_cmp['go_gateway']['rps']} req/s (p50={gw_cmp['go_gateway']['p50_ms']}ms, p95={gw_cmp['go_gateway']['p95_ms']}ms) | "
+                f"Node Gateway: {gw_cmp['node_gateway']['rps']} req/s (p50={gw_cmp['node_gateway']['p50_ms']}ms, p95={gw_cmp['node_gateway']['p95_ms']}ms)"
             )
 
             print("[bench] 3/5 Measuring Non-Blocking Engine concurrent throughput...")

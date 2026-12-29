@@ -655,25 +655,40 @@ class HeuristicRuleEngine:
     def _extra_header_candidates(
         self, user_agent: str, headers_preview: str, include_b64: bool = True
     ) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
-        raw = f"{user_agent or ''} {headers_preview or ''}".strip()
-        if not raw:
+        # Normalize individual header lines separately so synthetic newlines separating distinct
+        # headers in `headers_preview` can never false-positive `builtin-crlf-splitting`, while
+        # encoded CRLF (%0d%0a, %e5%98%8d) inside any single header value still decodes and fires.
+        header_segments: List[str] = []
+        if user_agent:
+            header_segments.append(user_agent.strip())
+        if headers_preview:
+            for line in headers_preview.splitlines():
+                ln = line.strip()
+                if ln:
+                    header_segments.append(ln)
+        if not header_segments:
             return (), ()
-        has_meta = any(ch in raw for ch in ("'", '"', "<", ">", "$", "{", "(", ";", "|", "`", "%", "\\", "..", "\r", "\n", "/*"))
+        raw_joined = " ".join(header_segments)
+        has_meta = any(ch in raw_joined for ch in ("'", '"', "<", ">", "$", "{", "(", ";", "|", "`", "%", "\\", "..", "\r", "\n", "/*"))
         # Base64 fragments from `headers_preview` are already extracted inside `prepare_request`;
         # only decode Base64 here when caller did not already include headers_preview or UA has Base64 hints.
         b64_frags: Tuple[str, ...] = ()
         if include_b64 and (headers_preview or ("=" in user_agent or "+" in user_agent)):
-            b64_frags = extract_base64_decoded_fragments(raw)
+            b64_frags = extract_base64_decoded_fragments(raw_joined)
         if not has_meta and not b64_frags:
             return (), ()
         cands: List[str] = []
         if has_meta:
-            c = canonicalize(raw)
-            cands.append(c.canonical)
-            if c.comment_collapsed and c.comment_collapsed != c.canonical:
-                cands.append(c.comment_collapsed)
-            if raw != c.canonical:
-                cands.append(raw)
+            for seg in header_segments:
+                if not any(ch in seg for ch in ("'", '"', "<", ">", "$", "{", "(", ";", "|", "`", "%", "\\", "..", "\r", "\n", "/*")):
+                    continue
+                c = canonicalize(seg)
+                if c.canonical and c.canonical not in cands:
+                    cands.append(c.canonical)
+                if c.comment_collapsed and c.comment_collapsed != c.canonical and c.comment_collapsed not in cands:
+                    cands.append(c.comment_collapsed)
+                if seg != c.canonical and seg not in cands:
+                    cands.append(seg)
         for bf in b64_frags:
             if bf not in cands:
                 cands.append(bf)

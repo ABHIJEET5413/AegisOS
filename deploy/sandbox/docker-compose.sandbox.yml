@@ -82,6 +82,11 @@ services:
       - AEGIS_GATEWAY_CONTROL_TOKEN=${AEGIS_GATEWAY_CONTROL_TOKEN:-sandbox-gw-token-change-me}
       - UPSTREAM_URL=http://sandbox-upstream:8000
       - GATEWAY_INLINE_PROTECT=true
+      - AEGIS_CRS_ENABLED=true
+      - AEGIS_CRS_PARANOIA_LEVEL=1
+      - AEGIS_CRS_ANOMALY_THRESHOLD=5
+      - AEGIS_CRS_ACTION=honeypot
+      - AEGIS_FAIL_MODE=open
       - AEGIS_SERVICE_NAME=sandbox-api
       - AEGIS_ENGINE_URL=http://engine:9000
       - AEGIS_HONEYPOT_URL=http://honeypot:5000

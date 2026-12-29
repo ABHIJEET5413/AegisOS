@@ -59,7 +59,7 @@ type Config struct {
 	TrustedProxies      []string
 	InitialUpstreams    []string
 	InitialRoutes       []RouteSpec
-	// TLS & HTTP/2 options
+	// TLS, HTTP/2 & HTTP/3 (QUIC) options
 	TLSCertFile     string
 	TLSKeyFile      string
 	TLSReloadPeriod time.Duration
@@ -67,6 +67,16 @@ type Config struct {
 	ACMECacheDir    string
 	ACMEEmail       string
 	EnableH2C       bool
+	HTTP3Enabled    bool
+	// Embedded Coraza + OWASP CRS v4 options
+	CRSEnabled          bool
+	CRSParanoiaLevel    int
+	CRSAnomalyThreshold int
+	CRSAction           string // block | honeypot | monitor
+	CRSExtraRules       string
+	AllowedMethods      []string
+	// Deterministic fail-mode on Engine timeout (open | closed)
+	FailMode string
 	// Testing toggle
 	DisableBackgroundSync bool
 }
@@ -183,6 +193,14 @@ func LoadFromEnv() (Config, error) {
 		ACMECacheDir:        envOr("AEGIS_ACME_CACHE_DIR", "/tmp/aegis-acme-cache"),
 		ACMEEmail:           strings.TrimSpace(os.Getenv("AEGIS_ACME_EMAIL")),
 		EnableH2C:           envBool("AEGIS_ENABLE_H2C", true),
+		HTTP3Enabled:        envBool("AEGIS_HTTP3_ENABLED", false),
+		CRSEnabled:          envBool("AEGIS_CRS_ENABLED", true),
+		CRSParanoiaLevel:    envInt("AEGIS_CRS_PARANOIA_LEVEL", 1),
+		CRSAnomalyThreshold: envInt("AEGIS_CRS_ANOMALY_THRESHOLD", 5),
+		CRSAction:           strings.ToLower(envOr("AEGIS_CRS_ACTION", "block")),
+		CRSExtraRules:       strings.TrimSpace(os.Getenv("AEGIS_CRS_EXTRA_RULES")),
+		AllowedMethods:      splitCSV(os.Getenv("AEGIS_ALLOWED_METHODS")),
+		FailMode:            strings.ToLower(envOr("AEGIS_FAIL_MODE", "open")),
 	}
 
 	// Single-backend zero-code shortcut: UPSTREAM_URL or INITIAL_UPSTREAMS
@@ -248,6 +266,30 @@ func (c *Config) NormalizeAndValidate() error {
 	}
 	if c.TLSReloadPeriod <= 0 {
 		c.TLSReloadPeriod = 30 * time.Second
+	}
+	if c.CRSParanoiaLevel < 1 {
+		c.CRSParanoiaLevel = 1
+	}
+	if c.CRSParanoiaLevel > 4 {
+		c.CRSParanoiaLevel = 4
+	}
+	if c.CRSAnomalyThreshold <= 0 {
+		c.CRSAnomalyThreshold = 5
+	}
+	c.CRSAction = strings.ToLower(strings.TrimSpace(c.CRSAction))
+	if c.CRSAction != "block" && c.CRSAction != "honeypot" && c.CRSAction != "monitor" {
+		c.CRSAction = "block"
+	}
+	c.FailMode = strings.ToLower(strings.TrimSpace(c.FailMode))
+	if c.FailMode != "open" && c.FailMode != "closed" {
+		c.FailMode = "open"
+	}
+	if len(c.AllowedMethods) == 0 {
+		c.AllowedMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+	} else {
+		for i, m := range c.AllowedMethods {
+			c.AllowedMethods[i] = strings.ToUpper(strings.TrimSpace(m))
+		}
 	}
 	c.EngineURL = strings.TrimRight(c.EngineURL, "/")
 	c.HoneypotURL = strings.TrimRight(c.HoneypotURL, "/")

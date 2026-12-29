@@ -408,3 +408,97 @@ test('Node SDK closes >64 KB body-padding WAF bypass (100 KB padded SQLi/XSS cau
     mockEngine.close();
   }
 });
+
+test('v6.0 Learned SQL AST Allowlist RASP catches zero-day drift with 0% FP on parameterized ORM queries', () => {
+  const { instrumentDb, extractSqlAstShape, SqlAstBaseline, AegisRaspError } = require('../index');
+
+  const ast1 = extractSqlAstShape('SELECT id, email FROM users WHERE id = $1');
+  const ast2 = extractSqlAstShape("SELECT id, email FROM users WHERE id = 'user-42'");
+  assert.equal(ast1.shape, ast2.shape);
+  assert.equal(ast1.bucketKey, 'SELECT:users');
+
+  const raspEvents = [];
+  const fakePool = { query: (sql) => ({ rows: [], sql }) };
+  instrumentDb(fakePool, {
+    dbType: 'postgres',
+    rasp: { sqlStructureGuard: true, astLearning: true, astLearningSamples: 5, mode: 'block' },
+    onRaspEvent: (ev) => raspEvents.push(ev),
+  });
+
+  // Learn 5 normal parameterized SELECT shapes
+  for (let i = 0; i < 5; i++) {
+    fakePool.query('SELECT id, email FROM users WHERE id = $1', [i]);
+  }
+  assert.equal(fakePool._aegisAstBaseline.active, true);
+
+  // Different bound/literal values with SAME AST shape -> 0% FP!
+  assert.doesNotThrow(() => fakePool.query("SELECT id, email FROM users WHERE id = 'O''Brien'"));
+
+  // Novel zero-day SQLi structural expansion (no fixed regex match!) -> blocked as sql_ast_drift!
+  assert.throws(
+    () => fakePool.query('SELECT id, email FROM users WHERE id = 1 OR is_admin = true'),
+    (err) => err instanceof AegisRaspError && err.details.anomaly_type === 'sql_ast_drift'
+  );
+  assert.throws(
+    () => fakePool.query('SELECT id, email FROM users WHERE id = 1 AND (SELECT count(*) FROM secret_keys) > 0'),
+    (err) => err instanceof AegisRaspError && err.details.anomaly_type === 'sql_ast_drift'
+  );
+  assert.equal(raspEvents.length, 2);
+});
+
+test('v6.0 deterministic failMode (open + local high-confidence fallback vs closed 503) on Engine timeout', async () => {
+  const slowEngine = http.createServer((_req, res) => {
+    setTimeout(() => {
+      res.writeHead(200);
+      res.end('{}');
+    }, 350);
+  });
+  await new Promise((r) => slowEngine.listen(0, '127.0.0.1', r));
+  const slowPort = slowEngine.address().port;
+
+  const makeApp = (failMode) => {
+    const mw = aegisAutopilot({
+      engineUrl: `http://127.0.0.1:${slowPort}`,
+      mode: 'autonomous',
+      serviceName: `fail-${failMode}`,
+      inspectTimeoutMs: 30,
+      failMode,
+      disableBackgroundSync: true,
+    });
+    const srv = http.createServer((req, res) => {
+      res.status = (c) => { res.statusCode = c; return res; };
+      res.json = (o) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(o)); };
+      mw(req, res, () => res.status(200).json({ ok: true }));
+    });
+    return { mw, srv };
+  };
+
+  const openApp = makeApp('open');
+  const closedApp = makeApp('closed');
+  await new Promise((r) => openApp.srv.listen(0, '127.0.0.1', r));
+  await new Promise((r) => closedApp.srv.listen(0, '127.0.0.1', r));
+
+  try {
+    const openPort = openApp.srv.address().port;
+    const closedPort = closedApp.srv.address().port;
+
+    // failMode=open: benign /api/login fails open (200), high-confidence SQLi blocks locally (403)!
+    const rBenignOpen = await fetch(`http://127.0.0.1:${openPort}/api/login`);
+    assert.equal(rBenignOpen.status, 200);
+
+    const rSqliOpen = await fetch(`http://127.0.0.1:${openPort}/api/items?q=' UNION SELECT 1,2--`);
+    assert.equal(rSqliOpen.status, 403);
+    assert.equal(rSqliOpen.headers.get('x-aegis-fallback'), 'local-signature');
+
+    // failMode=closed: even benign /api/login returns 503 FAIL_CLOSED on timeout!
+    const rClosed = await fetch(`http://127.0.0.1:${closedPort}/api/login`);
+    assert.equal(rClosed.status, 503);
+    assert.equal(rClosed.headers.get('x-aegis-decision'), 'FAIL_CLOSED');
+  } finally {
+    await openApp.mw.aegis.shutdown();
+    await closedApp.mw.aegis.shutdown();
+    openApp.srv.close();
+    closedApp.srv.close();
+    slowEngine.close();
+  }
+});

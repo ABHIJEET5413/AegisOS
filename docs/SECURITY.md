@@ -1,4 +1,4 @@
-# AegisOS v5.0 Security Architecture & Hardening Policy
+# AegisOS v6.0 Security Architecture & Hardening Policy
 
 ## 1. Control-Plane Isolation & Scoped Credentials
 
@@ -36,4 +36,6 @@ All key checks use constant-time comparison (`hmac.compare_digest` in Python, `c
 - **Draft Virtual Patches Never Auto-Activate**: LLM-suggested rules (`POST /api/v1/incidents/{id}/suggest-rule`) are always saved with `status="pending_review"` and `active=False` until explicitly approved by an administrator.
 - **eBPF Runtime Remediation Guardrails**: Autonomous container/Pod replacement on Falco/Tetragon alerts defaults to `audit` mode and enforces per-service cooldown and hourly replacement caps when `autonomous` is enabled.
 - **Privacy-Preserving Federated Sharing**: Opt-in threat export (`AEGIS_FEDERATED_EXPORT_ENABLED=false` default) strictly scrubs URLs, headers, cookies, auth tokens, and PII — publishing only honeypot-confirmed IPs and SHA-256 payload fingerprints with HMAC verification.
+- **Deterministic `failMode` + Local High-Confidence Fallback**: All 6 data planes (`gateway-go`, `gateway/`, `sdk/node`, `sdk/python`, `sdk/go`, `sdk/java`) plus `deploy/wasm` enforce `failMode='closed'` (returning `503 FAIL_CLOSED` on Engine timeout) or `failMode='open'` with local deterministic fallback (`403`) whenever a high-confidence OWASP/scanner signature was matched locally.
+- **Supply-Chain Provenance**: Release artifacts ship with **SPDX SBOMs** (`anchore/sbom-action`), **Cosign keyless signatures**, and **GitHub Artifact Build Provenance Attestations**.
 - **Non-Root Runtime**: All production Dockerfiles and Kubernetes manifests execute as non-root users (`aegis`) with `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`, and `NetworkPolicy` isolation.

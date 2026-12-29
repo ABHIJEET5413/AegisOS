@@ -49,8 +49,15 @@ spec:
           ports:
             - containerPort: {{ .Values.gateway.proxyPort }}
               name: http
+              protocol: TCP
+            {{- if and (eq .Values.gateway.implementation "go") .Values.gateway.http3Enabled }}
+            - containerPort: {{ .Values.gateway.proxyPort }}
+              name: http3-quic
+              protocol: UDP
+            {{- end }}
             - containerPort: {{ .Values.gateway.controlPort }}
               name: control
+              protocol: TCP
           envFrom:
             - secretRef:
                 name: {{ include "aegis-os.secretName" . }}
@@ -65,6 +72,20 @@ spec:
               value: "0.0.0.0"
             - name: GATEWAY_INLINE_PROTECT
               value: {{ .Values.gateway.inlineProtect | quote }}
+            - name: AEGIS_FAIL_MODE
+              value: {{ .Values.gateway.failMode | default "open" | quote }}
+            - name: AEGIS_ALLOWED_METHODS
+              value: {{ .Values.gateway.allowedMethods | default "GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS" | quote }}
+            - name: AEGIS_HTTP3_ENABLED
+              value: {{ .Values.gateway.http3Enabled | default false | quote }}
+            - name: AEGIS_CRS_ENABLED
+              value: {{ .Values.gateway.crs.enabled | default true | quote }}
+            - name: AEGIS_CRS_PARANOIA_LEVEL
+              value: {{ .Values.gateway.crs.paranoiaLevel | default 1 | quote }}
+            - name: AEGIS_CRS_ANOMALY_THRESHOLD
+              value: {{ .Values.gateway.crs.anomalyThreshold | default 5 | quote }}
+            - name: AEGIS_CRS_ACTION
+              value: {{ .Values.gateway.crs.action | default "block" | quote }}
             - name: AEGIS_ENGINE_URL
               value: "http://{{ include "aegis-os.fullname" . }}-engine.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.engine.port }}"
             - name: AEGIS_HONEYPOT_URL

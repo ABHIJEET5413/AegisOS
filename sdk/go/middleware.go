@@ -44,6 +44,7 @@ type Config struct {
 	TrustedProxies        []string
 	MaxInspectBytes       int // Configurable up to 131072 (128 KB); default 65536
 	InspectTimeout        time.Duration
+	FailMode              string // "open" (default, still blocks high-confidence local signatures) | "closed" (returns 503 on timeout)
 	DefaultRateLimitRPM   int
 	MaxCacheEntries       int
 	MaxCacheEntryBytes    int
@@ -247,6 +248,13 @@ func New(cfg Config) (*Middleware, error) {
 	}
 	if cfg.InspectTimeout <= 0 {
 		cfg.InspectTimeout = 200 * time.Millisecond
+	}
+	if cfg.FailMode == "" {
+		cfg.FailMode = os.Getenv("AEGIS_FAIL_MODE")
+	}
+	cfg.FailMode = strings.ToLower(strings.TrimSpace(cfg.FailMode))
+	if cfg.FailMode != "closed" {
+		cfg.FailMode = "open"
 	}
 	if cfg.DefaultRateLimitRPM <= 0 {
 		cfg.DefaultRateLimitRPM = 600
@@ -488,8 +496,9 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 			ch, cm, ce, cmem, cem := m.responseCache.Stats()
 			writeJSON(w, http.StatusOK, map[string]any{
 				"sdk":               "aegis-sdk-go",
-				"version":           "5.0.0",
+				"version":           "6.0.0",
 				"mode":              m.cfg.Mode,
+				"fail_mode":         m.cfg.FailMode,
 				"service_name":      m.cfg.ServiceName,
 				"replica_id":        m.cfg.ReplicaID,
 				"max_inspect_bytes": m.cfg.MaxInspectBytes,
@@ -661,6 +670,31 @@ func (m *Middleware) Handler(next http.Handler) http.Handler {
 				ReplicaID:      m.cfg.ReplicaID,
 				ServiceName:    m.cfg.ServiceName,
 			})
+			if verdict == nil && isAutonomous {
+				if m.cfg.FailMode == "closed" {
+					w.Header().Set("X-Aegis-Replica", m.cfg.ReplicaID)
+					w.Header().Set("X-Aegis-Decision", "FAIL_CLOSED")
+					writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+						"error":   "Service Unavailable",
+						"message": "AegisOS Engine unavailable (failMode=closed)",
+						"rule_id": "aegis-fail-closed",
+					})
+					recordEvent(http.StatusServiceUnavailable, "BLOCKED", "Engine inspect timeout (failMode=closed)", "aegis-fail-closed", 0.9, 0)
+					return
+				}
+				if sig, ok := m.ruleCache.HasHighConfidenceLocalSignature(path, query, bodyText, userAgent, headersPreview); ok {
+					w.Header().Set("X-Aegis-Replica", m.cfg.ReplicaID)
+					w.Header().Set("X-Aegis-Decision", "BLOCKED")
+					w.Header().Set("X-Aegis-Fallback", "local-signature")
+					writeJSON(w, http.StatusForbidden, map[string]any{
+						"error":   "Forbidden",
+						"message": "Blocked by AegisOS Local High-Confidence Fallback (Engine unreachable)",
+						"rule_id": sig,
+					})
+					recordEvent(http.StatusForbidden, "BLOCKED", "Local high-confidence fallback on Engine timeout", sig, 0.95, 0)
+					return
+				}
+			}
 			if verdict != nil && isAutonomous {
 				switch verdict.Decision {
 				case "HONEYPOT":

@@ -1,15 +1,10 @@
 {
-  "sdk_go": {
-    "ns_per_op": 111898,
-    "bytes_per_op": 2174,
-    "allocs_per_op": 27
-  },
+  "ns_per_op": 141527,
+  "bytes_per_op": 2044,
+  "allocs_per_op": 27,
   "gateway_go": {
-    "ns_per_op": 84172,
-    "bytes_per_op": 16304,
-    "allocs_per_op": 196
-  },
-  "ns_per_op": 111898,
-  "bytes_per_op": 2174,
-  "allocs_per_op": 27
+    "ns_per_op": 91307,
+    "bytes_per_op": 14660,
+    "allocs_per_op": 195
+  }
 }

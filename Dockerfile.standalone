@@ -1,10 +1,10 @@
 # Single-container AegisOS Autonomous Engine (:9000) + War Room Dashboard (:3001)
 # Build:
-#   docker build -f Dockerfile.standalone -t aegis-os/autonomous-engine:5.0.0 .
+#   docker build -f Dockerfile.standalone -t aegis-os/autonomous-engine:6.0.0 .
 # Run:
 #   docker run -p 9000:9000 -p 3001:3001 \
 #     -e AEGIS_SDK_API_KEY=... -e AEGIS_ADMIN_API_KEY=... -e AEGIS_HONEYPOT_API_KEY=... \
-#     aegis-os/autonomous-engine:5.0.0
+#     aegis-os/autonomous-engine:6.0.0
 
 FROM --platform=$BUILDPLATFORM node:22-alpine AS dashboard-builder
 WORKDIR /ui
@@ -16,12 +16,12 @@ RUN npm run build
 FROM python:3.12-slim
 
 LABEL org.opencontainers.image.title="AegisOS Standalone Engine + War Room" \
-      org.opencontainers.image.description="All-in-one single-container AegisOS v5.0 Autonomous Engine + War Room Control Plane UI" \
+      org.opencontainers.image.description="All-in-one single-container AegisOS v6.0 Autonomous Engine + War Room Control Plane UI" \
       org.opencontainers.image.url="https://abhijeet5413.github.io/AegisOS/" \
       org.opencontainers.image.source="https://github.com/ABHIJEET5413/AegisOS" \
       org.opencontainers.image.documentation="https://abhijeet5413.github.io/AegisOS/deployment/" \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.version="5.0.0"
+      org.opencontainers.image.version="6.0.0"
 
 WORKDIR /app
 

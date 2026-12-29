@@ -1,4 +1,4 @@
-# AegisOS v5.0 Production Deployment Guide
+# AegisOS v6.0 Production Deployment Guide
 
 ## 1. Quick Credential & Config Bootstrap (`aegis` CLI)
 
@@ -39,34 +39,44 @@ docker compose --profile envoy up -d --build
 ```
 See [deploy/envoy/README.md](../deploy/envoy/README.md) for configuring `envoy.filters.http.ext_authz` with `POST /api/v1/ext_authz`.
 
-### Public Read-Only Live Sandbox (`deploy/sandbox/`)
+### Public Read-Only Live Sandbox (`deploy/sandbox/` — Docker Compose, Fly.io & Render)
 Launch an isolated public sandbox with `AEGIS_READONLY_DEMO=true` (disables all destructive admin mutations while allowing visitors to inspect the War Room and trigger safe benign/attack probes):
 
 ```bash
+# Local / VPS Docker Compose (full Go + Coraza CRS v4 stack)
 docker compose -f deploy/sandbox/docker-compose.sandbox.yml up -d --build
+
+# 1-Command Fly.io Deploy (deploy/sandbox/fly.toml)
+fly launch --config deploy/sandbox/fly.toml --no-deploy
+fly deploy --config deploy/sandbox/fly.toml
+
+# 1-Click Render Blueprint: select deploy/sandbox/render.yaml in Render Dashboard
 ```
 
 ---
 
-## 3. Kubernetes Deployment (Helm Chart v5.0 & eBPF Runtime Integration)
+## 3. Kubernetes Deployment (Helm Chart v6.0, Proxy-WASM & eBPF Runtime Integration)
 
 ### Official Helm Chart (`deploy/helm/aegis-os/`)
-Supports `gateway.implementation: go | node`, optional `envoyExtAuthz.enabled=true`, standalone PVC mode, and stateless Redis + Pooled PostgreSQL HA mode with `readOnlyRootFilesystem`, `PodDisruptionBudget`, `NetworkPolicy`, `HPA`, `Ingress`, RBAC, and Prometheus `ServiceMonitor`:
+Supports `gateway.implementation: go | node` with embedded Coraza CRS v4 (`gateway.crs.*`), opt-in UDP **HTTP/3 QUIC** (`gateway.http3Enabled=true`), `gateway.failMode: open | closed`, optional `envoyExtAuthz.enabled=true`, standalone PVC mode, and stateless Redis + Pooled PostgreSQL HA mode with `readOnlyRootFilesystem`, `PodDisruptionBudget`, `NetworkPolicy`, `HPA`, `Ingress`, RBAC, and Prometheus `ServiceMonitor`:
 
 ```bash
-# Default Go Edge Gateway + PVC persistence
+# Default Go Edge Gateway (Coraza CRS v4 PL1) + PVC persistence
 helm upgrade --install aegis deploy/helm/aegis-os \
   --namespace aegis-system --create-namespace \
   --set credentials.existingSecret=aegis-credentials \
-  --set gateway.implementation=go
+  --set gateway.implementation=go \
+  --set gateway.crs.enabled=true \
+  --set gateway.crs.paranoiaLevel=1
 
-# Stateless HA Mode + Envoy ext_authz ConfigMap + ServiceMonitor
+# Stateless HA Mode + HTTP/3 QUIC + Envoy ext_authz + ServiceMonitor
 helm upgrade --install aegis deploy/helm/aegis-os \
   --namespace aegis-system --create-namespace \
   --set credentials.existingSecret=aegis-credentials \
   --set storage.databaseUrl="postgresql://aegis:PASS@postgres:5432/aegis" \
   --set redis.url="redis://redis:6379/0" \
   --set engine.hpa.enabled=true \
+  --set gateway.http3Enabled=true \
   --set envoyExtAuthz.enabled=true \
   --set serviceMonitor.enabled=true
 ```

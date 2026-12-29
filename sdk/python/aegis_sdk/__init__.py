@@ -1,6 +1,9 @@
 from .db_health import (
     AegisRaspError,
+    SqlAstBaseline,
+    SqlAstShape,
     analyze_sql_sink,
+    extract_sql_ast_shape,
     fingerprint_sql,
     guard_subprocess,
     instrument_asyncpg,
@@ -18,6 +21,9 @@ __all__ = [
     "AegisMiddleware",
     "AegisWSGIMiddleware",
     "AegisRaspError",
+    "SqlAstShape",
+    "SqlAstBaseline",
+    "extract_sql_ast_shape",
     "RuleCache",
     "canonicalize_light",
     "ResponseCache",
@@ -31,4 +37,4 @@ __all__ = [
     "instrument_asyncpg",
     "RedisStateAdapter",
 ]
-__version__ = "5.0.0"
+__version__ = "6.0.0"

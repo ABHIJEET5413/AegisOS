@@ -5,6 +5,8 @@ export const {
   instrumentDb,
   fingerprintSql,
   analyzeSqlSink,
+  extractSqlAstShape,
+  SqlAstBaseline,
   guardProcessSpawn,
   AegisRaspError,
   resolveClientIp,

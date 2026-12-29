@@ -659,6 +659,7 @@ class EdgeServiceProtector {
     maxInspectBytes = 131072,
     inspectTimeoutMs = 200,
     defaultRateLimitRpm = 600,
+    failMode = process.env.AEGIS_FAIL_MODE || 'open',
     disableBackgroundSync = false,
   } = {}) {
     this.serviceName = serviceName;
@@ -669,6 +670,7 @@ class EdgeServiceProtector {
     this.mode = mode;
     this.maxInspectBytes = Math.min(262144, Math.max(1024, Number(maxInspectBytes) || 131072));
     this.inspectTimeoutMs = Number(inspectTimeoutMs) || 200;
+    this.failMode = String(failMode || 'open').toLowerCase() === 'closed' ? 'closed' : 'open';
     this.bgEnabled = !disableBackgroundSync;
 
     this.rules = new Map();
@@ -786,6 +788,29 @@ class EdgeServiceProtector {
           return r;
         }
       }
+    }
+    return null;
+  }
+
+  hasHighConfidenceLocalSignature({ path, queryString, bodyText, userAgent, headersPreview }) {
+    const ua = userAgent || '';
+    if (ua && SCANNER_UA_RE.test(ua)) return 'local-fallback-scanner-ua';
+    const rawPath = path || '';
+    const q = queryString || '';
+    const b = bodyText || '';
+    const hdr = headersPreview || '';
+    const combined = `${rawPath} ${q} ${b} ${ua} ${hdr}`.trim();
+    if (!combined) return null;
+    const { canonical, collapsed } = canonicalizeLight(combined);
+    if (
+      SUSPICIOUS_LEXICAL_RE.test(canonical) ||
+      (collapsed !== canonical && SUSPICIOUS_LEXICAL_RE.test(collapsed)) ||
+      SUSPICIOUS_LEXICAL_RE.test(combined)
+    ) {
+      return 'local-fallback-owasp';
+    }
+    if (hasSuspiciousBase64Token(`${rawPath} ${q} ${b} ${hdr}`)) {
+      return 'local-fallback-base64';
     }
     return null;
   }
@@ -1259,6 +1284,42 @@ class EdgeServiceProtector {
         replica_id: this.replicaId,
         service_name: this.serviceName,
       });
+      if (!verdict && isAutonomous) {
+        if (this.failMode === 'closed') {
+          res.writeHead(503, {
+            'Content-Type': 'application/json',
+            'X-Aegis-Decision': 'FAIL_CLOSED',
+            'X-Aegis-Edge': 'protected',
+          });
+          res.end(
+            JSON.stringify({
+              error: 'Service Unavailable',
+              message: 'AegisOS Engine unavailable (failMode=closed)',
+              rule_id: 'aegis-fail-closed',
+            })
+          );
+          record(503, 'BLOCKED', 'Engine inspect timeout (failMode=closed)', 'aegis-fail-closed', 0.9);
+          return { handled: true };
+        }
+        const localSig = this.hasHighConfidenceLocalSignature({ path, queryString, bodyText, userAgent, headersPreview });
+        if (localSig) {
+          res.writeHead(403, {
+            'Content-Type': 'application/json',
+            'X-Aegis-Decision': 'BLOCKED',
+            'X-Aegis-Fallback': 'local-signature',
+            'X-Aegis-Edge': 'protected',
+          });
+          res.end(
+            JSON.stringify({
+              error: 'Forbidden',
+              message: 'Blocked by AegisOS Local High-Confidence Fallback (Engine unreachable)',
+              rule_id: localSig,
+            })
+          );
+          record(403, 'BLOCKED', 'Local high-confidence fallback on Engine timeout', localSig, 0.95);
+          return { handled: true };
+        }
+      }
       if (verdict && isAutonomous) {
         if (verdict.decision === 'HONEYPOT') {
           const hpUrl = verdict.honeypot_url || this.honeypotUrl;

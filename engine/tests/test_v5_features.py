@@ -391,9 +391,9 @@ def test_engine_v5_endpoints_envoy_ebpf_rasp_schema_sandbox(tmp_path: Path) -> N
     adm_hdr = {"X-Aegis-Admin-Key": "test-admin-key"}
 
     with TestClient(app) as client:
-        # Health reports v5.0.0
+        # Health reports v6.0.0
         h = client.get("/health").json()
-        assert h["version"] == "5.0.0"
+        assert h["version"] == "6.0.0"
 
         # 1. Envoy ext_authz: clean request -> 200 ALLOW; SQLi -> 403 BLOCKED/HONEYPOT
         ok_resp = client.get(

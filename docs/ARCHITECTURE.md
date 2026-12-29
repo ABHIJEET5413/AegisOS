@@ -1,11 +1,12 @@
-# AegisOS v5.0 — Production Architecture & Engineering Specification
+# AegisOS v6.0 — Production Architecture & Engineering Specification
 
 ## 1. Platform Overview
 
-**AegisOS** is an application-agnostic, multi-service **Autonomous Cyber-Immune, Code-Sink RASP & Self-Healing Platform** engineered around a closed-loop **MAPE-K (Monitor, Analyze, Plan, Execute, Knowledge)** control plane. Engineering teams can deploy:
-- **Zero-Code Go Edge Gateway (`gateway-go`)** with native HTTP/2 (`h2c` & TLS), TLS cert hot-reload, opt-in ACME/Let's Encrypt auto-TLS, and dual-window (`128 KB head + 16 KB tail`) streaming inspection in front of *any* HTTP/GraphQL/gRPC backend language (Java, Rust, PHP, Ruby, .NET, monoliths),
+**AegisOS** is an application-agnostic, multi-service **Autonomous Cyber-Immune WAF (Embedded Coraza v3 + Official OWASP CRS v4), Learned SQL AST RASP & Self-Healing Platform** engineered around a closed-loop **MAPE-K (Monitor, Analyze, Plan, Execute, Knowledge)** control plane. Engineering teams can deploy:
+- **Zero-Code Go Edge Gateway (`gateway-go`)** with **embedded in-process Coraza WAF v3 + official OWASP CRS v4 (PL1 default, `1..4` configurable)**, Two-Tier Coraza-to-Engine Hybrid Consensus, RFC HTTP method hygiene, native HTTP/2 (`h2c` & TLS), opt-in **HTTP/3 (QUIC)** with `Alt-Svc` advertisement, TLS cert hot-reload, opt-in ACME/Let's Encrypt auto-TLS, deterministic `failMode` (`open` + local fallback or `closed` 503), and dual-window (`128 KB head + 16 KB tail`) O(1)-RAM streaming inspection in front of *any* HTTP/GraphQL/gRPC backend language (Java, Rust, PHP, Ruby, .NET, monoliths),
+- **Native Proxy-WASM Edge Filter (`deploy/wasm/aegis_filter.wasm`)** running directly inside Envoy, Istio, APISIX, or Traefik with microsecond overhead,
 - **Envoy `ext_authz` Adapter (`POST /api/v1/ext_authz`)** inside existing Envoy / Istio / Contour meshes, or
-- **3-Line Native Middleware SDKs** (`aegis-sdk-node`, `aegis-sdk-python` ASGI/WSGI, `aegis-sdk-go`, and `aegis-sdk-java` for Jakarta Servlet / Spring Boot 3) with optional **Code-Sink RASP** guards.
+- **3-Line Native Middleware SDKs** (`aegis-sdk-node`, `aegis-sdk-python` ASGI/WSGI, `aegis-sdk-go`, and `aegis-sdk-java` for Jakarta Servlet / Spring Boot 3) with deterministic `failMode` and optional **Learned SQL AST Baseline RASP** guards.
 
 ---
 
@@ -74,7 +75,7 @@ Every Engine and Gateway control endpoint enforces scoped authentication with co
 
 ## 5. Defense in Depth: Code-Sink RASP, Stateful Honeypot, eBPF Bridge & Opt-In Advisors
 
-- **Code-Sink RASP (`sdk/node/src/dbHealth.js`, `sdk/python/aegis_sdk/db_health.py`)**: Opt-in driver-sink SQL structural skeleton analyzer (`sqlStructureGuard`, `monitor | block`) and process-execution sink guard (`guardProcessSpawn` / `guard_subprocess`) reporting verified anomalies to `POST /api/v1/rasp/events`.
+- **Learned SQL AST Baseline RASP (`sdk/node/src/dbHealth.js`, `sdk/python/aegis_sdk/db_health.py`, `sdk/java/.../SqlRaspGuard.java`)**: Opt-in driver-sink SQL lexical AST structural skeleton allowlist (`astLearning: true`, catches novel zero-day `sql_ast_drift` structural mutations with 0% FP on parameterized ORM/JDBC queries) plus process-execution sink guard (`guardProcessSpawn` / `guard_subprocess` / `ProcessRaspGuard`) reporting verified anomalies to `POST /api/v1/rasp/events`.
 - **Stateful Multi-Turn Shadow Honeypot (`honeypot/sessionStore.js`, `honeypot/synthesizer.js`)**: Maintains isolated per-attacker CRUD collection state in a bounded TTL LRU store (with optional `REDIS_URL` replication), persists attacker `POST`/`PUT`/`PATCH`/`DELETE` mutations across turns, issues watermarked decoy JWTs/canaries, tracks canary exfiltration, and emits enriched multi-turn timelines to the Engine.
 - **eBPF Runtime Security Bridge (`POST /api/v1/runtime/alerts`)**: Ingests Falco webhook JSON, Cilium Tetragon `process_exec`/`process_kprobe`, and generic runtime compromise alerts into Pillar 3 (`quarantine_or_replace`) with strict cooldown, hourly cap, and per-service `audit | dry_run | autonomous` safety modes.
 - **Opt-In LLM Post-Mortem & Virtual-Patch Advisor (`engine/analyzer/llm_advisor.py`)**: Disabled by default (`AEGIS_LLM_PROVIDER=none`). Supports local `ollama` (zero paid APIs) or opt-in `gemini`; draft patches are strictly ReDoS-verified and stored as `pending_review` (never auto-activated).

@@ -331,6 +331,29 @@ class RuleCache {
     return null;
   }
 
+  hasHighConfidenceLocalSignature({ path, queryString, bodyText, userAgent, headersPreview }) {
+    const ua = userAgent || '';
+    if (ua && SCANNER_UA_RE.test(ua)) return 'local-fallback-scanner-ua';
+    const rawPath = path || '';
+    const q = queryString || '';
+    const b = bodyText || '';
+    const hdr = headersPreview || '';
+    const combined = `${rawPath} ${q} ${b} ${ua} ${hdr}`.trim();
+    if (!combined) return null;
+    const { canonical, collapsed } = canonicalizeLight(combined);
+    if (
+      SUSPICIOUS_LEXICAL_RE.test(canonical) ||
+      (collapsed !== canonical && SUSPICIOUS_LEXICAL_RE.test(collapsed)) ||
+      SUSPICIOUS_LEXICAL_RE.test(combined)
+    ) {
+      return 'local-fallback-owasp';
+    }
+    if (hasSuspiciousBase64Token(q ? `${rawPath} ${q} ${b} ${hdr}` : `${rawPath} ${b} ${hdr}`)) {
+      return 'local-fallback-base64';
+    }
+    return null;
+  }
+
   needsDeepInspect({ path, queryString, bodyText, userAgent, headersPreview, clientIp }) {
     if (this.isClientElevated(clientIp)) return true;
     const rawPath = path || '';

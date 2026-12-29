@@ -320,6 +320,7 @@ function aegisAutopilot(options = {}) {
   const serviceName = options.serviceName || process.env.AEGIS_SERVICE_NAME || 'default';
   const replicaId = options.replicaId || process.env.AEGIS_REPLICA_ID || os.hostname();
   const inspectTimeoutMs = options.inspectTimeoutMs || 200;
+  const failMode = String(options.failMode || process.env.AEGIS_FAIL_MODE || 'open').toLowerCase() === 'closed' ? 'closed' : 'open';
   const trustProxy = options.trustProxy === true; // Secure default: false!
   const trustedProxies = Array.isArray(options.trustedProxies) ? options.trustedProxies : [];
   const rawMaxInspect = Number(options.maxInspectBytes || process.env.AEGIS_MAX_INSPECT_BYTES || 131072);
@@ -440,8 +441,9 @@ function aegisAutopilot(options = {}) {
     if (path === '/_aegis/status') {
       res.json({
         sdk: 'aegis-sdk-node',
-        version: '5.0.0',
+        version: '6.0.0',
         mode,
+        fail_mode: failMode,
         service_name: serviceName,
         replica_id: replicaId,
         ws_connected: wsClient.connected,
@@ -635,6 +637,45 @@ function aegisAutopilot(options = {}) {
         replica_id: replicaId,
         service_name: serviceName,
       });
+
+      if (!verdict && isAutonomous) {
+        if (failMode === 'closed') {
+          res.setHeader('X-Aegis-Replica', replicaId);
+          res.setHeader('X-Aegis-Decision', 'FAIL_CLOSED');
+          res.status(503).json({
+            error: 'Service Unavailable',
+            message: 'AegisOS Engine unavailable (failMode=closed)',
+            rule_id: 'aegis-fail-closed',
+          });
+          recordEvent({
+            statusCode: 503,
+            decision: 'BLOCKED',
+            reason: 'Engine inspect timeout (failMode=closed)',
+            ruleId: 'aegis-fail-closed',
+            threatScore: 0.9,
+          });
+          return;
+        }
+        const localSig = ruleCache.hasHighConfidenceLocalSignature({ path, queryString, bodyText, userAgent, headersPreview });
+        if (localSig) {
+          res.setHeader('X-Aegis-Replica', replicaId);
+          res.setHeader('X-Aegis-Decision', 'BLOCKED');
+          res.setHeader('X-Aegis-Fallback', 'local-signature');
+          res.status(403).json({
+            error: 'Forbidden',
+            message: 'Blocked by AegisOS Local High-Confidence Fallback (Engine unreachable)',
+            rule_id: localSig,
+          });
+          recordEvent({
+            statusCode: 403,
+            decision: 'BLOCKED',
+            reason: 'Local high-confidence fallback on Engine timeout',
+            ruleId: localSig,
+            threatScore: 0.95,
+          });
+          return;
+        }
+      }
 
       if (verdict && isAutonomous) {
         if (verdict.decision === 'HONEYPOT') {

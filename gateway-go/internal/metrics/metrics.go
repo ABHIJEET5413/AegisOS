@@ -18,6 +18,9 @@ type Collector struct {
 	cacheHits       atomic.Int64
 	rateLimited     atomic.Int64
 	ruleHits        atomic.Int64
+	crsBlocks       atomic.Int64
+	localFallbacks  atomic.Int64
+	failClosedCount atomic.Int64
 	totalDurationUs atomic.Int64
 	totalRequests   atomic.Int64
 }
@@ -61,6 +64,9 @@ func (c *Collector) IncRequest(service, decision string, latencyUs int64) {
 }
 
 func (c *Collector) IncRuleHit()       { c.ruleHits.Add(1) }
+func (c *Collector) IncCRSBlock()      { c.crsBlocks.Add(1); c.ruleHits.Add(1) }
+func (c *Collector) IncLocalFallback() { c.localFallbacks.Add(1) }
+func (c *Collector) IncFailClosed()    { c.failClosedCount.Add(1) }
 func (c *Collector) IncUpstreamError() { c.upstreamErrors.Add(1) }
 
 // RenderPrometheus formats metrics in Prometheus exposition format 0.0.4.
@@ -97,6 +103,9 @@ func (c *Collector) RenderPrometheus() string {
 	fmt.Fprintf(&b, "# TYPE aegis_gateway_cache_hits_total counter\naegis_gateway_cache_hits_total %d\n", c.cacheHits.Load())
 	fmt.Fprintf(&b, "# TYPE aegis_gateway_rate_limited_total counter\naegis_gateway_rate_limited_total %d\n", c.rateLimited.Load())
 	fmt.Fprintf(&b, "# TYPE aegis_gateway_rule_hits_total counter\naegis_gateway_rule_hits_total %d\n", c.ruleHits.Load())
+	fmt.Fprintf(&b, "# TYPE aegis_gateway_crs_blocks_total counter\naegis_gateway_crs_blocks_total %d\n", c.crsBlocks.Load())
+	fmt.Fprintf(&b, "# TYPE aegis_gateway_local_fallback_blocks_total counter\naegis_gateway_local_fallback_blocks_total %d\n", c.localFallbacks.Load())
+	fmt.Fprintf(&b, "# TYPE aegis_gateway_fail_closed_total counter\naegis_gateway_fail_closed_total %d\n", c.failClosedCount.Load())
 	fmt.Fprintf(&b, "# TYPE aegis_gateway_upstream_errors_total counter\naegis_gateway_upstream_errors_total %d\n", c.upstreamErrors.Load())
 	fmt.Fprintf(&b, "# TYPE aegis_gateway_request_duration_seconds_sum counter\naegis_gateway_request_duration_seconds_sum %.6f\n", float64(c.totalDurationUs.Load())/1e6)
 	fmt.Fprintf(&b, "# TYPE aegis_gateway_request_duration_seconds_count counter\naegis_gateway_request_duration_seconds_count %d\n", c.totalRequests.Load())

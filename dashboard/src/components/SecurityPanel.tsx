@@ -20,6 +20,7 @@ import {
   RaspEvent,
   SchemaViolation,
   SecurityRule,
+  TrafficEvent,
   TrappedClient,
 } from '../types';
 
@@ -32,6 +33,7 @@ interface SecurityPanelProps {
   schemaViolations: SchemaViolation[];
   bolaAlerts: BolaAlert[];
   raspEvents: RaspEvent[];
+  recentTraffic?: TrafficEvent[];
   schemas: Record<string, { mode: string; route_count: number }>;
   readonlyDemo?: boolean;
   onCreateRule: (payload: { service_name: string; name: string; pattern: string; action: string }) => Promise<void>;
@@ -55,6 +57,7 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
   schemaViolations,
   bolaAlerts,
   raspEvents,
+  recentTraffic = [],
   schemas,
   readonlyDemo = false,
   onCreateRule,
@@ -79,6 +82,21 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
   const governanceQueue = rules.filter(
     (r) => r.status === 'pending_approval' || r.status === 'pending_review' || r.status === 'shadow'
   );
+
+  // v6.0 Embedded Coraza OWASP CRS v4 & SQL AST RASP live telemetry rollup
+  const crsEvents = recentTraffic.filter((ev) => (ev.rule_id || '').startsWith('crs-'));
+  const crsRuleCounts = crsEvents.reduce<Record<string, number>>((acc, ev) => {
+    const id = ev.rule_id || 'crs-unknown';
+    acc[id] = (acc[id] || 0) + 1;
+    return acc;
+  }, {});
+  const topCrsRules = Object.entries(crsRuleCounts)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6);
+  const edgeFallbackCount = recentTraffic.filter(
+    (ev) => ev.rule_id === 'aegis-local-fallback' || ev.rule_id === 'aegis-method-enforcement' || ev.rule_id === 'aegis-fail-closed'
+  ).length;
+  const sqlAstDriftCount = raspEvents.filter((ev) => ev.anomaly_type === 'sql_ast_drift').length;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -117,6 +135,58 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* v6.0 In-Process Coraza OWASP CRS v4 & Learned SQL AST RASP Telemetry Banner */}
+      <div className="rounded-xl border border-emerald-500/30 bg-obsidian-900/90 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <ShieldCheck className="w-5 h-5 text-emerald-400" />
+            <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-200">
+              In-Process Coraza OWASP CRS v4 &amp; Learned SQL AST RASP
+            </h2>
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
+              OWASP CRS v4 &bull; PL1
+            </span>
+          </div>
+          <span className="text-[11px] text-slate-400">
+            Sub-ms Go edge enforcement (zero Python round-trip) + O(n) SQL AST allowlist drift guard
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="rounded-lg border border-slate-800 bg-obsidian-950/80 p-3">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">Coraza CRS Edge Blocks</div>
+            <div className="font-mono text-xl font-bold text-emerald-300 mt-0.5">{crsEvents.length}</div>
+            <div className="text-[10px] text-slate-500 mt-0.5">Enforced directly in gateway-go</div>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-obsidian-950/80 p-3">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">Edge Method / Fallback Guards</div>
+            <div className="font-mono text-xl font-bold text-cyan-300 mt-0.5">{edgeFallbackCount}</div>
+            <div className="text-[10px] text-slate-500 mt-0.5">RFC method &amp; failMode enforcement</div>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-obsidian-950/80 p-3">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">SQL AST Drift Detections</div>
+            <div className="font-mono text-xl font-bold text-rose-300 mt-0.5">{sqlAstDriftCount}</div>
+            <div className="text-[10px] text-slate-500 mt-0.5">Zero-day structural sink mutations</div>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-obsidian-950/80 p-3">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 mb-1">Top Matched CRS Rule IDs</div>
+            {topCrsRules.length === 0 ? (
+              <div className="font-mono text-[11px] text-slate-500">No CRS triggers in window</div>
+            ) : (
+              <div className="flex flex-wrap gap-1">
+                {topCrsRules.map(([ruleId, count]) => (
+                  <span
+                    key={ruleId}
+                    className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 font-mono text-[10px] text-emerald-200"
+                  >
+                    {ruleId} ({count})
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
       {/* Adaptive Immunity & LLM Virtual-Patch Governance Queue */}
       <div className="rounded-xl border border-violet-500/35 bg-obsidian-900/90 p-5">
         <div className="flex items-center justify-between mb-4">

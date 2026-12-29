@@ -590,3 +590,30 @@ def test_v3_cli_init_and_doctor():
         rep_bad = run_doctor(bad_yaml, tmp_dir / ".env", check_live=False)
         assert rep_bad["ok"] is False
         assert any(c["check"] == "rules.redos_safety" and c["status"] == "fail" for c in rep_bad["checks"])
+
+
+def test_v6_multi_header_crlf_hygiene_no_false_positives():
+    """Benign multi-header requests (space- or newline-delimited) must never false-positive builtin-crlf-splitting,
+    while actual encoded CRLF header injection inside a header value or query/body MUST still be caught."""
+    rules = HeuristicRuleEngine()
+
+    # 1. Production space-separated multi-header preview (matching SDKs & Gateways)
+    space_headers = "accept: text/html,application/json content-type: application/x-www-form-urlencoded cookie: sid=abc123; theme=dark x-correlation-id: req-42"
+    assert rules.evaluate("POST", "/api/v1/orders", "page=1", '{"item":"widget"}', user_agent="Mozilla/5.0", headers_preview=space_headers) is None
+
+    # 2. Even newline-separated benign multi-header preview must NOT falsely trigger builtin-crlf-splitting
+    newline_headers = (
+        "accept: text/html,application/xhtml+xml\n"
+        "content-type: application/x-www-form-urlencoded\n"
+        "content-length: 42\n"
+        "cookie: session_id=xyz789; lang=en\n"
+        "x-forwarded-host: app.example.com"
+    )
+    assert rules.evaluate("POST", "/api/v1/orders", "page=1", "name=O%27Brien&qty=2", user_agent="Mozilla/5.0", headers_preview=newline_headers) is None
+
+    # 3. Real CRLF injection inside query or encoded inside a header value MUST still be detected
+    hit_q = rules.evaluate("GET", "/api/v1/redirect", "next=/home%0d%0aSet-Cookie:%20pwn=1", "")
+    assert hit_q is not None and hit_q.rule_id == "builtin-crlf-splitting"
+
+    hit_hdr = rules.evaluate("GET", "/api/v1/profile", "", "", headers_preview="x-custom: ok%0d%0aSet-Cookie:%20hijack=1")
+    assert hit_hdr is not None and hit_hdr.rule_id == "builtin-crlf-splitting"

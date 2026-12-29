@@ -449,3 +449,89 @@ test('Gateway Zero-Code Edge Mode: protects bare HTTP backend (no SDK) with 128 
     engineSrv.close();
   }
 });
+
+test('Zero-Code Edge Mode v6.0: deterministic failMode closed + open local high-confidence fallback on Engine timeout', async () => {
+  const bareBackend = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  const slowEngine = http.createServer((req, res) => {
+    if (req.url === '/api/v1/inspect') {
+      setTimeout(() => {
+        if (!res.writableEnded) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ decision: 'ALLOW', threat_score: 0 }));
+        }
+      }, 400);
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ rules: [], trapped_clients: [], cache_policy: {}, rate_limits: [] }));
+  });
+
+  await Promise.all([
+    new Promise((r) => bareBackend.listen(0, '127.0.0.1', r)),
+    new Promise((r) => slowEngine.listen(0, '127.0.0.1', r)),
+  ]);
+
+  const gwOpen = createGateway({
+    environment: 'production',
+    proxyPort: 0,
+    controlPort: 0,
+    controlHost: '127.0.0.1',
+    controlToken: 'gw-fm-open-tok',
+    inlineProtect: true,
+    failMode: 'open',
+    inspectTimeoutMs: 40,
+    engineUrl: `http://127.0.0.1:${slowEngine.address().port}`,
+    sdkApiKey: 'fm-sdk-key',
+    trustedProxies: ['127.0.0.1/32'],
+    healthIntervalMs: 0,
+    initialRoutes: [
+      { service: 'fm-svc', upstreams: [{ id: 'u1', url: `http://127.0.0.1:${bareBackend.address().port}` }], inline_protect: true },
+    ],
+  });
+
+  const gwClosed = createGateway({
+    environment: 'production',
+    proxyPort: 0,
+    controlPort: 0,
+    controlHost: '127.0.0.1',
+    controlToken: 'gw-fm-closed-tok',
+    inlineProtect: true,
+    failMode: 'closed',
+    inspectTimeoutMs: 40,
+    engineUrl: `http://127.0.0.1:${slowEngine.address().port}`,
+    sdkApiKey: 'fm-sdk-key',
+    trustedProxies: ['127.0.0.1/32'],
+    healthIntervalMs: 0,
+    initialRoutes: [
+      { service: 'fm-svc', upstreams: [{ id: 'u1', url: `http://127.0.0.1:${bareBackend.address().port}` }], inline_protect: true },
+    ],
+  });
+
+  const [{ proxyPort: openPort }, { proxyPort: closedPort }] = await Promise.all([gwOpen.start(), gwClosed.start()]);
+  try {
+    // Open mode + high-confidence SQLi attack on Engine timeout -> local fallback blocks 403!
+    const rAtkOpen = await fetch(
+      `http://127.0.0.1:${openPort}/api/v1/search?q=${encodeURIComponent("' UNION SELECT username,password FROM users--")}`
+    );
+    assert.equal(rAtkOpen.status, 403);
+    const bodyOpen = await rAtkOpen.json();
+    assert.equal(bodyOpen.rule_id, 'local-fallback-owasp');
+
+    // Open mode + benign request -> passes fast-path 200 OK
+    const rBenign = await fetch(`http://127.0.0.1:${openPort}/api/v1/search?q=normal_query`);
+    assert.equal(rBenign.status, 200);
+
+    // Closed mode + sensitive path / suspicious inspect timeout -> fails closed 503!
+    const rClosed = await fetch(`http://127.0.0.1:${closedPort}/admin/config`);
+    assert.equal(rClosed.status, 503);
+    const bodyClosed = await rClosed.json();
+    assert.equal(bodyClosed.rule_id, 'aegis-fail-closed');
+  } finally {
+    await Promise.all([gwOpen.stop(), gwClosed.stop()]);
+    bareBackend.close();
+    slowEngine.close();
+  }
+});

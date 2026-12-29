@@ -9,6 +9,7 @@ permissions:
   contents: write
   packages: write
   id-token: write
+  attestations: write
 
 jobs:
   verify-release:
@@ -16,7 +17,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   publish-docker-images:
-    name: Publish Multi-Arch GHCR Images
+    name: Publish Signed Multi-Arch GHCR Images + SBOM & Provenance
     needs: verify-release
     runs-on: ubuntu-latest
     strategy:
@@ -34,10 +35,13 @@ jobs:
             file: dashboard/Dockerfile
           - name: standalone
             file: Dockerfile.standalone
+          - name: wasm
+            file: deploy/wasm/Dockerfile
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
+      - uses: sigstore/cosign-installer@v3
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -51,23 +55,50 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest
-      - uses: docker/build-push-action@v6
+      - id: push
+        uses: docker/build-push-action@v6
         with:
           context: .
           file: ${{ matrix.file }}
           platforms: linux/amd64,linux/arm64
           push: true
+          sbom: true
+          provenance: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      - name: Sign container image digest keyless with Cosign
+        env:
+          IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/aegis-${{ matrix.name }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          IMAGE_LOWER="${IMAGE_NAME,,}"
+          cosign sign --yes "${IMAGE_LOWER}@${DIGEST}"
+      - name: Attest container image build provenance
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/aegis-${{ matrix.name }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: Generate SPDX SBOM for published image
+        uses: anchore/sbom-action@v0.17.9
+        with:
+          image: ghcr.io/${{ github.repository_owner }}/aegis-${{ matrix.name }}@${{ steps.push.outputs.digest }}
+          format: spdx-json
+          output-file: sbom-aegis-${{ matrix.name }}.spdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom-aegis-${{ matrix.name }}
+          path: sbom-aegis-${{ matrix.name }}.spdx.json
 
   publish-helm-chart:
-    name: Publish Helm Chart to GHCR OCI
+    name: Publish Helm Chart to GHCR OCI + Provenance
     needs: verify-release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
       - name: Package and push Helm chart
+        id: helm
         env:
           HELM_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
           REPO_OWNER: ${{ github.repository_owner }}
@@ -76,15 +107,50 @@ jobs:
           OWNER_LOWER="${REPO_OWNER,,}"
           echo "$HELM_REGISTRY_PASSWORD" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
           helm package deploy/helm/aegis-os --version "$VERSION" --app-version "$VERSION"
-          helm push "aegis-os-${VERSION}.tgz" "oci://ghcr.io/${OWNER_LOWER}/charts"
+          CHART_TGZ="aegis-os-${VERSION}.tgz"
+          helm push "$CHART_TGZ" "oci://ghcr.io/${OWNER_LOWER}/charts"
+          echo "chart_tgz=${CHART_TGZ}" >> "$GITHUB_OUTPUT"
+      - name: Attest Helm chart archive provenance
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: ${{ steps.helm.outputs.chart_tgz }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helm-chart-archive
+          path: ${{ steps.helm.outputs.chart_tgz }}
 
-  create-github-release:
-    name: Create GitHub Release
-    needs: [verify-release, publish-docker-images, publish-helm-chart]
+  generate-repo-sbom:
+    name: Generate Source Repository SPDX SBOM
+    needs: verify-release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Publish GitHub Release with changelog highlights
+      - name: Generate SPDX SBOM for AegisOS source tree
+        uses: anchore/sbom-action@v0.17.9
+        with:
+          path: .
+          format: spdx-json
+          output-file: aegis-os-source.spdx.json
+      - name: Attest source SBOM provenance
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: aegis-os-source.spdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom-source
+          path: aegis-os-source.spdx.json
+
+  create-github-release:
+    name: Create GitHub Release with SBOMs & Helm Chart
+    needs: [verify-release, publish-docker-images, publish-helm-chart, generate-repo-sbom]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Publish GitHub Release with changelog highlights & SBOM attachments
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -100,12 +166,13 @@ jobs:
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "AegisOS ${TAG}" --notes-file /tmp/release_notes.md
+            gh release upload "$TAG" release-artifacts/* --clobber
           else
-            gh release create "$TAG" --title "AegisOS ${TAG}" --notes-file /tmp/release_notes.md --latest
+            gh release create "$TAG" release-artifacts/* --title "AegisOS ${TAG}" --notes-file /tmp/release_notes.md --latest
           fi
 
   publish-npm-sdk:
-    name: Publish aegis-sdk-node to npm
+    name: Publish aegis-sdk-node to npm (with provenance)
     needs: verify-release
     if: ${{ vars.ENABLE_NPM_PUBLISH == 'true' }}
     runs-on: ubuntu-latest
@@ -116,13 +183,17 @@ jobs:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
       - run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN secret not configured; skipping npm publish cleanly."
+            exit 0
+          fi
           cd sdk/node
           npm publish --access public --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   publish-pypi-sdk:
-    name: Publish aegis-sdk-python to PyPI
+    name: Publish aegis-sdk-python & aegis-os-cli to PyPI
     needs: verify-release
     if: ${{ vars.ENABLE_PYPI_PUBLISH == 'true' }}
     runs-on: ubuntu-latest
@@ -132,8 +203,40 @@ jobs:
         with:
           python-version: "3.12"
       - run: |
-          pip install build
-          python -m build sdk/python
+          pip install --quiet build
+          mkdir -p dist-pypi
+          python -m build --outdir dist-pypi sdk/python
+          python -m build --outdir dist-pypi .
+      - name: Attest Python wheel & sdist provenance
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: "dist-pypi/*"
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          packages-dir: sdk/python/dist/
+          packages-dir: dist-pypi/
+
+  publish-maven-sdk:
+    name: Publish io.aegisos:aegis-sdk-java to GitHub Packages
+    needs: verify-release
+    if: ${{ vars.ENABLE_MAVEN_PUBLISH == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          server-id: github
+          server-username: GITHUB_ACTOR
+          server-password: GITHUB_TOKEN
+      - name: Build and deploy Java SDK JAR
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd sdk/java
+          mvn -B -DskipTests deploy -DaltDeploymentRepository=github::https://maven.pkg.github.com/${{ github.repository }}
+      - name: Attest Java SDK JAR provenance
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: "sdk/java/target/*.jar"

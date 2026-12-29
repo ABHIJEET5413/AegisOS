@@ -386,7 +386,7 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-bold tracking-tight text-white">AegisOS</h1>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-                  v5.0 WAR ROOM
+                  v6.0 WAR ROOM
                 </span>
                 {state?.engine.readonly_demo && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
@@ -505,6 +505,7 @@ export default function App() {
             schemaViolations={state.schema_violations || []}
             bolaAlerts={state.bola_alerts || []}
             raspEvents={state.rasp_events || []}
+            recentTraffic={state.traffic || []}
             schemas={state.engine.schemas || {}}
             readonlyDemo={Boolean(state.engine.readonly_demo)}
             onCreateRule={async (payload) => {

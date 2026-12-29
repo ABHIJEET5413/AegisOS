@@ -126,7 +126,7 @@ def _extract_gotestwaf_markdown(raw_stdout: str, report_json_path: Path | None) 
     lines: List[str] = [
         "## 5. External Open-Source WAF Benchmark (`wallarm/gotestwaf` — Unmodified Full-Protocol Live Output)",
         "",
-        "> Executed live against **AegisOS v5.0** (**Go Edge Gateway `gateway-go`** in Zero-Code Edge Protection mode with HTTP/2 `h2c` + dual-window 128 KB head / 16 KB tail peek -> Authenticated Engine v5.0 in per-payload `block` mode -> Multi-Protocol REST + GraphQL + gRPC target).",
+        "> Executed live against **AegisOS v6.0** (**Go Edge Gateway `gateway-go`** with embedded **Coraza WAF v3 + Official OWASP CRS v4 (PL1)**, RFC HTTP method hygiene, HTTP/2 `h2c`, and dual-window 128 KB head / 16 KB tail peek -> Authenticated Engine v6.0 in per-payload `block` mode -> Multi-Protocol REST + GraphQL + gRPC target).",
         "",
     ]
 
@@ -205,7 +205,7 @@ def main() -> int:
         )
         procs: List[subprocess.Popen[Any]] = []
         try:
-            print(f"[gotestwaf] Starting AegisOS Engine v5.0 on :{eng_port}...", flush=True)
+            print(f"[gotestwaf] Starting AegisOS Engine v6.0 on :{eng_port}...", flush=True)
             p_eng = subprocess.Popen(
                 [sys.executable, str(ENGINE_ROOT / "main.py")],
                 cwd=str(ENGINE_ROOT),
@@ -252,7 +252,7 @@ def main() -> int:
                     }
                 ]
             )
-            print(f"[gotestwaf] Starting AegisOS Go Edge Gateway (gateway-go) on 0.0.0.0:{gw_port}...", flush=True)
+            print(f"[gotestwaf] Starting AegisOS Go Edge Gateway v6.0 (Coraza CRS v4 PL1) on 0.0.0.0:{gw_port}...", flush=True)
             p_gw = subprocess.Popen(
                 [str(gw_bin)],
                 env=_clean_env(
@@ -266,6 +266,11 @@ def main() -> int:
                         "AEGIS_ENGINE_URL": f"http://127.0.0.1:{eng_port}",
                         "AEGIS_SDK_API_KEY": sdk_key,
                         "GATEWAY_INLINE_PROTECT": "true",
+                        "AEGIS_CRS_ENABLED": "true",
+                        "AEGIS_CRS_PARANOIA_LEVEL": "1",
+                        "AEGIS_CRS_ANOMALY_THRESHOLD": "5",
+                        "AEGIS_CRS_ACTION": "block",
+                        "AEGIS_FAIL_MODE": "open",
                         "AEGIS_ENABLE_H2C": "true",
                         "AEGIS_INSPECT_TIMEOUT_MS": "500",
                         "AEGIS_RATE_LIMIT_RPM": "100000",
@@ -293,7 +298,7 @@ def main() -> int:
                 f"--url=http://host.docker.internal:{gw_port}",
                 f"--graphqlURL=http://host.docker.internal:{gw_port}/graphql",
                 f"--grpcPort={gw_port}",
-                "--wafName=AegisOS-v5.0-Go-Edge",
+                "--wafName=AegisOS-v6.0-Go-Edge-Coraza",
                 "--noEmailReport",
                 "--reportFormat=json",
                 "--reportName=gotestwaf-report",

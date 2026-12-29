@@ -46,6 +46,7 @@ public final class EngineClient implements AutoCloseable {
     private final RateLimiter rateLimiter;
     private final HttpClient http;
     private final ConcurrentLinkedQueue<Map<String, Object>> telemetryQueue = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<Map<String, Object>> raspQueue = new ConcurrentLinkedQueue<>();
     private final AtomicBoolean wsConnected = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final ScheduledExecutorService scheduler;
@@ -171,7 +172,15 @@ public final class EngineClient implements AutoCloseable {
         }
     }
 
+    public void enqueueRaspEvent(Map<String, Object> ev) {
+        if (cfg.isDisableBackgroundSync()) return;
+        if (raspQueue.size() < 1000) {
+            raspQueue.offer(ev);
+        }
+    }
+
     private void flushTelemetrySafe() {
+        flushRaspEventsSafe();
         if (telemetryQueue.isEmpty()) return;
         List<Map<String, Object>> batch = new ArrayList<>(60);
         while (batch.size() < 60) {
@@ -188,6 +197,32 @@ public final class EngineClient implements AutoCloseable {
             body.put("events", batch);
             HttpRequest.Builder rb = HttpRequest.newBuilder()
                     .uri(URI.create(cfg.getEngineUrl() + "/api/v1/telemetry"))
+                    .timeout(Duration.ofSeconds(2))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(MiniJson.encode(body)));
+            if (!cfg.getApiKey().isEmpty()) rb.header("X-Aegis-SDK-Key", cfg.getApiKey());
+            http.send(rb.build(), HttpResponse.BodyHandlers.discarding());
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void flushRaspEventsSafe() {
+        if (raspQueue.isEmpty()) return;
+        List<Map<String, Object>> batch = new ArrayList<>(40);
+        while (batch.size() < 40) {
+            Map<String, Object> item = raspQueue.poll();
+            if (item == null) break;
+            batch.add(item);
+        }
+        if (batch.isEmpty()) return;
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("service_name", cfg.getServiceName());
+            body.put("replica_id", cfg.getReplicaId());
+            body.put("sdk", "java");
+            body.put("events", batch);
+            HttpRequest.Builder rb = HttpRequest.newBuilder()
+                    .uri(URI.create(cfg.getEngineUrl() + "/api/v1/rasp/events"))
                     .timeout(Duration.ofSeconds(2))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(MiniJson.encode(body)));

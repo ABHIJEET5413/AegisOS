@@ -335,3 +335,111 @@ def test_python_wsgi_middleware_padded_attack_streaming_upload_and_safe_cache():
         wrapped.close()
     finally:
         eng.shutdown()
+
+
+def test_v6_sql_ast_allowlist_rasp_and_fail_mode_fallback():
+    from aegis_sdk import AegisRaspError, SqlAstBaseline, extract_sql_ast_shape
+
+    # 1. Learned SQL AST Allowlist RASP: 0% FP on parameterized queries, catches zero-day drift
+    a1 = extract_sql_ast_shape("SELECT id, email FROM users WHERE id = %s")
+    a2 = extract_sql_ast_shape("SELECT id, email FROM users WHERE id = 'O''Brien'")
+    assert a1.shape == a2.shape
+    assert a1.bucket_key == "SELECT:users"
+
+    baseline = SqlAstBaseline(learning_samples=5)
+    for _ in range(5):
+        assert baseline.evaluate("SELECT id, email FROM users WHERE id = $1") is None
+    assert baseline.active is True
+
+    # Parameterized / same AST shape -> clean
+    assert baseline.evaluate("SELECT id, email FROM users WHERE id = 98765") is None
+
+    # Novel zero-day SQLi structural expansion (no fixed regex match!) -> flagged as sql_ast_drift
+    drift1 = baseline.evaluate("SELECT id, email FROM users WHERE id = 1 OR role = 'admin'")
+    assert drift1 is not None and drift1["anomaly_type"] == "sql_ast_drift"
+    drift2 = baseline.evaluate("SELECT id, email FROM users WHERE id = 1 AND (SELECT count(*) FROM credentials) > 0")
+    assert drift2 is not None and drift2["anomaly_type"] == "sql_ast_drift"
+
+    # 2. Deterministic fail_mode (open + local fallback vs closed 503) on unreachable Engine (ASGI + WSGI)
+    import socket as _sock
+    with _sock.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        dead_port = s.getsockname()[1]
+
+    app_open = FastAPI()
+    app_open.add_middleware(
+        AegisMiddleware,
+        engine_url=f"http://127.0.0.1:{dead_port}",
+        service_name="py-open",
+        mode="autonomous",
+        inspect_timeout_sec=0.05,
+        fail_mode="open",
+        disable_background_sync=True,
+    )
+
+    @app_open.get("/api/login")
+    async def login_open():
+        return {"ok": True}
+
+    @app_open.get("/api/items")
+    async def items_open():
+        return {"ok": True}
+
+    c_open = TestClient(app_open)
+    assert c_open.get("/api/login").status_code == 200  # Benign fails open
+    r_sqli = c_open.get("/api/items?q=' UNION SELECT 1,2--")
+    assert r_sqli.status_code == 403  # Confirmed attack blocked locally on Engine failure!
+    assert r_sqli.headers.get("x-aegis-fallback") == "local-signature"
+
+    app_closed = FastAPI()
+    app_closed.add_middleware(
+        AegisMiddleware,
+        engine_url=f"http://127.0.0.1:{dead_port}",
+        service_name="py-closed",
+        mode="autonomous",
+        inspect_timeout_sec=0.05,
+        fail_mode="closed",
+        disable_background_sync=True,
+    )
+
+    @app_closed.get("/api/login")
+    async def login_closed():
+        return {"ok": True}
+
+    c_closed = TestClient(app_closed)
+    r_closed = c_closed.get("/api/login")
+    assert r_closed.status_code == 503
+    assert r_closed.headers.get("x-aegis-decision") == "FAIL_CLOSED"
+
+    # WSGI fail_mode=closed + open local fallback
+    def wsgi_ok(environ, start_response):
+        start_response("200 OK", [("Content-Type", "application/json")])
+        return [b'{"ok":true}']
+
+    w_closed = AegisWSGIMiddleware(
+        wsgi_ok,
+        engine_url=f"http://127.0.0.1:{dead_port}",
+        service_name="wsgi-closed",
+        mode="autonomous",
+        inspect_timeout_sec=0.05,
+        fail_mode="closed",
+        disable_background_sync=True,
+    )
+    st_c = []
+    list(w_closed({"REQUEST_METHOD": "GET", "PATH_INFO": "/api/login", "QUERY_STRING": "", "REMOTE_ADDR": "10.0.0.1"}, lambda s, h, e=None: st_c.append(int(s.split()[0]))))
+    assert st_c[0] == 503
+    w_closed.close()
+
+    w_open = AegisWSGIMiddleware(
+        wsgi_ok,
+        engine_url=f"http://127.0.0.1:{dead_port}",
+        service_name="wsgi-open",
+        mode="autonomous",
+        inspect_timeout_sec=0.05,
+        fail_mode="open",
+        disable_background_sync=True,
+    )
+    st_o = []
+    list(w_open({"REQUEST_METHOD": "GET", "PATH_INFO": "/api/items", "QUERY_STRING": "q=' UNION SELECT 1,2--", "REMOTE_ADDR": "10.0.0.1"}, lambda s, h, e=None: st_o.append(int(s.split()[0]))))
+    assert st_o[0] == 403
+    w_open.close()

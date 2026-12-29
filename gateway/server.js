@@ -138,6 +138,7 @@ function createGateway(options = {}) {
   const honeypotUrl = (options.honeypotUrl || process.env.AEGIS_HONEYPOT_URL || 'http://honeypot:5000').replace(/\/$/, '');
   const inlineMode = options.inlineMode || process.env.AEGIS_MODE || 'autonomous';
   const inlineInspectTimeoutMs = Number(options.inlineInspectTimeoutMs ?? process.env.GATEWAY_INSPECT_TIMEOUT_MS ?? 200);
+  const inlineFailMode = String(options.failMode ?? process.env.AEGIS_FAIL_MODE ?? 'open').toLowerCase() === 'closed' ? 'closed' : 'open';
   const inlineRateLimitRpm = Number(options.inlineRateLimitRpm ?? process.env.GATEWAY_DEFAULT_RATE_LIMIT_RPM ?? 600);
   const disableInlineBackgroundSync = Boolean(options.disableInlineBackgroundSync);
   const healthCheckPath = options.healthCheckPath || process.env.GATEWAY_HEALTH_PATH || '/health';
@@ -178,6 +179,7 @@ function createGateway(options = {}) {
         mode: inlineMode,
         maxInspectBytes,
         inspectTimeoutMs: inlineInspectTimeoutMs,
+        failMode: inlineFailMode,
         defaultRateLimitRpm: inlineRateLimitRpm,
         disableBackgroundSync: disableInlineBackgroundSync,
       });

@@ -6,7 +6,7 @@
 
     <groupId>io.aegisos</groupId>
     <artifactId>aegis-sdk-java</artifactId>
-    <version>5.0.0</version>
+    <version>6.0.0</version>
     <packaging>jar</packaging>
 
     <name>AegisOS Java / Spring Boot SDK</name>

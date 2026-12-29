@@ -482,6 +482,28 @@ func (rc *RuleCache) MatchRules(inspectionText string) (Rule, bool) {
 	return Rule{}, false
 }
 
+// HasHighConfidenceLocalSignature returns (ruleID, true) ONLY when a deterministic attack signature
+// matched locally (never on ambiguous path heuristics like /login or high special-char ratios).
+func (rc *RuleCache) HasHighConfidenceLocalSignature(path, queryString, bodyText, userAgent, headersPreview string) (string, bool) {
+	if userAgent != "" && scannerUARe.MatchString(userAgent) {
+		return "local-fallback-scanner-ua", true
+	}
+	combined := strings.TrimSpace(path + " " + queryString + " " + bodyText + " " + userAgent + " " + headersPreview)
+	if combined == "" {
+		return "", false
+	}
+	canonical, collapsed := CanonicalizeLight(combined)
+	if suspiciousLexicalRe.MatchString(canonical) ||
+		(collapsed != canonical && suspiciousLexicalRe.MatchString(collapsed)) ||
+		suspiciousLexicalRe.MatchString(combined) {
+		return "local-fallback-owasp", true
+	}
+	if hasSuspiciousBase64Token(path + " " + queryString + " " + bodyText + " " + headersPreview) {
+		return "local-fallback-base64", true
+	}
+	return "", false
+}
+
 func (rc *RuleCache) NeedsDeepInspect(path, queryString, bodyText, clientIP string, extra ...string) bool {
 	if rc.isElevated(clientIP) {
 		return true

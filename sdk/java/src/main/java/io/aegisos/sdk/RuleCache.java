@@ -1,19 +1,34 @@
 package io.aegisos.sdk;
 
+import jakarta.servlet.http.HttpServletRequest;
+
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 /**
  * Thread-safe local RuleCache with fast-path ASCII trigger pre-screening,
- * multi-pass anti-evasion canonicalization, and dynamic hot-pushed rules/traps.
+ * space-separated inspectable header extraction, multi-pass anti-evasion canonicalization,
+ * deterministic local fallback signature matching, and dynamic hot-pushed rules/traps.
  */
 public final class RuleCache {
+    private static final Set<String> SKIP_INSPECT_HEADERS = Set.of(
+            "host", "connection", "content-length", "content-type",
+            "accept", "accept-encoding", "accept-language",
+            "authorization", "proxy-authorization", "cache-control",
+            "pragma", "upgrade", "sec-fetch-site", "sec-fetch-mode",
+            "sec-fetch-dest", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
+            "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host",
+            "x-real-ip", "x-request-id", "x-aegis-client-ip",
+            "x-aegis-sdk-key", "x-aegis-admin-key", "x-api-key", "user-agent"
+    );
     public record Rule(String id, String name, String pattern, String literalHint, String action, Pattern compiled) {}
     public record ClientEntry(String reason, String honeypotUrl, long expiresAtMs) {}
 
@@ -205,7 +220,60 @@ public final class RuleCache {
         return null;
     }
 
+    /**
+     * Collects non-auth, non-standard HTTP headers (Cookies, Referer, custom X-*) as a
+     * space-separated preview capped at 2 KB (exact parity with Node, Python, Go, and Gateway).
+     */
+    public static String extractInspectableHeaders(HttpServletRequest req) {
+        if (req == null) return "";
+        Enumeration<String> names = req.getHeaderNames();
+        if (names == null) return "";
+        StringBuilder sb = new StringBuilder(256);
+        while (names.hasMoreElements()) {
+            String rawKey = names.nextElement();
+            if (rawKey == null) continue;
+            String lk = rawKey.toLowerCase();
+            if (SKIP_INSPECT_HEADERS.contains(lk) || lk.startsWith("x-aegis-")) continue;
+            String val = req.getHeader(rawKey);
+            if (val == null || val.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(lk).append(':').append(val.replace('\r', ' ').replace('\n', ' '));
+            if (sb.length() >= 2048) break;
+        }
+        return sb.length() > 2048 ? sb.substring(0, 2048) : sb.toString();
+    }
+
+    /**
+     * Returns a deterministic local rule ID ONLY when a high-confidence attack signature matched
+     * locally (never on ambiguous path heuristics like /login or /graphql), enabling safe local
+     * fallback blocking when Engine /api/v1/inspect times out even in failMode="open".
+     */
+    public String hasHighConfidenceLocalSignature(
+            String path, String query, String bodyText, String userAgent, String headersPreview
+    ) {
+        if (userAgent != null && !userAgent.isEmpty() && SCANNER_UA_RE.matcher(userAgent).find()) {
+            return "local-fallback-scanner-ua";
+        }
+        StringBuilder sb = new StringBuilder();
+        if (path != null) sb.append(path);
+        if (query != null && !query.isEmpty()) sb.append('?').append(query);
+        if (bodyText != null && !bodyText.isEmpty()) sb.append(' ').append(bodyText);
+        if (headersPreview != null && !headersPreview.isEmpty()) sb.append(' ').append(headersPreview);
+        String combined = sb.toString();
+        if (!hasTriggerChars(combined)) return null;
+        String hit = matchCategory(combined);
+        if (hit != null) return hit;
+        String canon = canonicalizeLight(combined);
+        return !canon.equals(combined) ? matchCategory(canon) : null;
+    }
+
     public boolean needsDeepInspect(String path, String query, String bodyText, String clientIp, String userAgent, String contentType) {
+        return needsDeepInspect(path, query, bodyText, clientIp, userAgent, contentType, "");
+    }
+
+    public boolean needsDeepInspect(
+            String path, String query, String bodyText, String clientIp, String userAgent, String contentType, String headersPreview
+    ) {
         if (getTrapped(clientIp, "") != null) return true;
         if (userAgent != null && !userAgent.isEmpty() && SCANNER_UA_RE.matcher(userAgent).find()) return true;
         if (path != null && SENSITIVE_PATH_RE.matcher(path).find()) return true;
@@ -219,12 +287,20 @@ public final class RuleCache {
         if (path != null) sb.append(path);
         if (query != null && !query.isEmpty()) sb.append('?').append(query);
         if (bodyText != null && !bodyText.isEmpty()) sb.append(' ').append(bodyText);
+        if (headersPreview != null && !headersPreview.isEmpty()) sb.append(' ').append(headersPreview);
         String combined = sb.toString();
 
         if (!hasTriggerChars(combined)) return false;
         if (matchesSuspicious(combined)) return true;
         String canon = canonicalizeLight(combined);
         return !canon.equals(combined) && matchesSuspicious(canon);
+    }
+
+    private static String matchCategory(String s) {
+        if (SQLI_RE.matcher(s).find()) return "local-fallback-sqli";
+        if (XSS_RE.matcher(s).find()) return "local-fallback-xss";
+        if (LFI_CMD_MISC_RE.matcher(s).find()) return "local-fallback-owasp";
+        return null;
     }
 
     private static boolean hasTriggerChars(String s) {

@@ -212,11 +212,67 @@ class AegisFilterTest {
             filter.doFilter(mockRequest("GET", "/_aegis/status", "", "127.0.0.1", Map.of(), new byte[0]), stRes.proxy(), (q, s) -> {});
             assertEquals(200, stRes.status);
             assertTrue(stRes.bodyString().contains("aegis-sdk-java"));
-            assertTrue(stRes.bodyString().contains("5.0.0"));
+            assertTrue(stRes.bodyString().contains("6.0.0"));
 
             MockResHolder metRes = new MockResHolder();
             filter.doFilter(mockRequest("GET", "/_aegis/metrics", "", "127.0.0.1", Map.of(), new byte[0]), metRes.proxy(), (q, s) -> {});
             assertTrue(metRes.bodyString().contains("aegis_sdk_requests_total"));
+        }
+    }
+
+    @Test
+    void testHeadersPreviewParityAndDeterministicFailModeFallback() throws Exception {
+        // 1. ExtractInspectableHeaders produces space-separated headers and strips Authorization/X-Aegis-*
+        HttpServletRequest hdrReq = mockRequest(
+                "GET", "/api/items", "", "10.0.0.5",
+                Map.of(
+                        "Authorization", "Bearer top-secret",
+                        "X-Aegis-Sdk-Key", "secret-key",
+                        "X-Custom-Probe", "hello-world",
+                        "Cookie", "theme=dark"
+                ),
+                new byte[0]
+        );
+        String preview = RuleCache.extractInspectableHeaders(hdrReq);
+        assertFalse(preview.contains("top-secret"));
+        assertFalse(preview.contains("secret-key"));
+        assertFalse(preview.contains("\n"));
+        assertTrue(preview.contains("x-custom-probe:hello-world"));
+        assertTrue(preview.contains("cookie:theme=dark"));
+
+        // 2. Engine unreachable: failMode=open allows benign /api/login AND blocks high-confidence SQLi locally!
+        String deadEngine = "http://127.0.0.1:1";
+        AegisConfig openCfg = AegisConfig.builder()
+                .engineUrl(deadEngine)
+                .serviceName("java-open")
+                .inspectTimeout(Duration.ofMillis(50))
+                .failMode("open")
+                .disableBackgroundSync(true)
+                .build();
+        try (AegisFilter fOpen = new AegisFilter(openCfg)) {
+            MockResHolder rLogin = new MockResHolder();
+            fOpen.doFilter(mockRequest("GET", "/api/login", "", "10.0.0.1", Map.of(), new byte[0]), rLogin.proxy(), (q, s) -> ((HttpServletResponse) s).setStatus(200));
+            assertEquals(200, rLogin.status);
+
+            MockResHolder rSqli = new MockResHolder();
+            fOpen.doFilter(mockRequest("GET", "/api/items", "q=' UNION SELECT 1,2--", "10.0.0.1", Map.of(), new byte[0]), rSqli.proxy(), (q, s) -> ((HttpServletResponse) s).setStatus(200));
+            assertEquals(403, rSqli.status);
+            assertEquals("local-signature", rSqli.headers.get("X-Aegis-Fallback"));
+        }
+
+        // 3. Engine unreachable: failMode=closed returns 503 FAIL_CLOSED even on benign /api/login!
+        AegisConfig closedCfg = AegisConfig.builder()
+                .engineUrl(deadEngine)
+                .serviceName("java-closed")
+                .inspectTimeout(Duration.ofMillis(50))
+                .failMode("closed")
+                .disableBackgroundSync(true)
+                .build();
+        try (AegisFilter fClosed = new AegisFilter(closedCfg)) {
+            MockResHolder rClosed = new MockResHolder();
+            fClosed.doFilter(mockRequest("GET", "/api/login", "", "10.0.0.1", Map.of(), new byte[0]), rClosed.proxy(), (q, s) -> ((HttpServletResponse) s).setStatus(200));
+            assertEquals(503, rClosed.status);
+            assertEquals("FAIL_CLOSED", rClosed.headers.get("X-Aegis-Decision"));
         }
     }
 

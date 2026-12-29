@@ -10,7 +10,7 @@ services:
     build:
       context: .
       dockerfile: engine/Dockerfile
-    image: ghcr.io/abhijeet5413/aegis-engine:5.0.0
+    image: ghcr.io/abhijeet5413/aegis-engine:6.0.0
     container_name: aegis-engine
     restart: unless-stopped
     ports:
@@ -55,7 +55,7 @@ services:
     build:
       context: .
       dockerfile: honeypot/Dockerfile
-    image: ghcr.io/abhijeet5413/aegis-honeypot:5.0.0
+    image: ghcr.io/abhijeet5413/aegis-honeypot:6.0.0
     container_name: aegis-honeypot
     restart: unless-stopped
     expose:
@@ -79,12 +79,12 @@ services:
       timeout: 3s
       retries: 10
 
-  # Default high-performance Go Edge Gateway (HTTP/2 h2c + TLS + dual-window 128 KB + 16 KB peek)
+  # Default high-performance Go Edge Gateway (Coraza OWASP CRS v4 + HTTP/2 h2c + HTTP/3 QUIC + dual-window peek)
   gateway:
     build:
       context: .
       dockerfile: ${AEGIS_GATEWAY_DOCKERFILE:-gateway-go/Dockerfile}
-    image: ghcr.io/abhijeet5413/aegis-gateway-go:5.0.0
+    image: ghcr.io/abhijeet5413/aegis-gateway-go:6.0.0
     container_name: aegis-gateway
     restart: unless-stopped
     ports:
@@ -100,6 +100,12 @@ services:
       - INITIAL_UPSTREAMS=${INITIAL_UPSTREAMS:-}
       - UPSTREAM_URL=${UPSTREAM_URL:-}
       - GATEWAY_INLINE_PROTECT=${GATEWAY_INLINE_PROTECT:-false}
+      - AEGIS_CRS_ENABLED=${AEGIS_CRS_ENABLED:-true}
+      - AEGIS_CRS_PARANOIA_LEVEL=${AEGIS_CRS_PARANOIA_LEVEL:-1}
+      - AEGIS_CRS_ANOMALY_THRESHOLD=${AEGIS_CRS_ANOMALY_THRESHOLD:-5}
+      - AEGIS_CRS_ACTION=${AEGIS_CRS_ACTION:-block}
+      - AEGIS_FAIL_MODE=${AEGIS_FAIL_MODE:-open}
+      - AEGIS_HTTP3_ENABLED=${AEGIS_HTTP3_ENABLED:-false}
       - AEGIS_ENGINE_URL=http://engine:9000
       - AEGIS_HONEYPOT_URL=http://honeypot:5000
       - AEGIS_SDK_API_KEY=${AEGIS_SDK_API_KEY:-}
@@ -131,7 +137,7 @@ services:
     build:
       context: .
       dockerfile: dashboard/Dockerfile
-    image: ghcr.io/abhijeet5413/aegis-dashboard:5.0.0
+    image: ghcr.io/abhijeet5413/aegis-dashboard:6.0.0
     container_name: aegis-dashboard
     restart: unless-stopped
     ports:

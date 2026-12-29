@@ -13,6 +13,8 @@ const {
   instrumentDb,
   fingerprintSql,
   analyzeSqlSink,
+  extractSqlAstShape,
+  SqlAstBaseline,
   guardProcessSpawn,
   AegisRaspError,
 } = require('./src/dbHealth');
@@ -23,6 +25,8 @@ module.exports = {
   instrumentDb,
   fingerprintSql,
   analyzeSqlSink,
+  extractSqlAstShape,
+  SqlAstBaseline,
   guardProcessSpawn,
   AegisRaspError,
   resolveClientIp,

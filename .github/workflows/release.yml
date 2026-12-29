@@ -10,6 +10,7 @@ permissions:
   packages: write
   id-token: write
   attestations: write
+  actions: read
 
 jobs:
   verify-release:
@@ -156,9 +157,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-artifacts
+      - name: Download SBOM & Helm chart release artifacts (excluding Buildx debug artifacts)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p release-artifacts
+          gh run download "${GITHUB_RUN_ID}" --pattern "sbom-*" --pattern "helm-chart-archive" --dir release-artifacts
       - name: Publish GitHub Release with changelog highlights & SBOM attachments
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

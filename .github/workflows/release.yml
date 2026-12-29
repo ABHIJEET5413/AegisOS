@@ -91,6 +91,8 @@ jobs:
           image: ${{ steps.lower.outputs.image }}@${{ steps.push.outputs.digest }}
           format: spdx-json
           output-file: sbom-aegis-${{ matrix.name }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
       - uses: actions/upload-artifact@v4
         with:
           name: sbom-aegis-${{ matrix.name }}
@@ -137,6 +139,8 @@ jobs:
           path: .
           format: spdx-json
           output-file: aegis-os-source.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
       - name: Attest source SBOM provenance
         uses: actions/attest-build-provenance@v2
         with:
@@ -155,7 +159,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: release-artifacts
-          merge-multiple: true
       - name: Publish GitHub Release with changelog highlights & SBOM attachments
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -170,11 +173,16 @@ jobs:
           if [ ! -s /tmp/release_notes.md ]; then
             echo "Release ${TAG} — see CHANGELOG.md for full details." > /tmp/release_notes.md
           fi
+          mapfile -t ASSETS < <(find release-artifacts -type f | sort)
+          echo "Attaching ${#ASSETS[@]} release asset(s):"
+          printf '  - %s\n' "${ASSETS[@]}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "AegisOS ${TAG}" --notes-file /tmp/release_notes.md
-            gh release upload "$TAG" release-artifacts/* --clobber
+            if [ "${#ASSETS[@]}" -gt 0 ]; then
+              gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            fi
           else
-            gh release create "$TAG" release-artifacts/* --title "AegisOS ${TAG}" --notes-file /tmp/release_notes.md --latest
+            gh release create "$TAG" "${ASSETS[@]}" --title "AegisOS ${TAG}" --notes-file /tmp/release_notes.md --latest
           fi
 
   publish-npm-sdk:

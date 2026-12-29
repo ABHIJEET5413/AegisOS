@@ -31,11 +31,11 @@ flowchart LR
     Clients["External Clients / LBs"] -->|TLS JA4 · HTTP/1.1 · HTTP/2 h2c · HTTP/3 QUIC · gRPC · GraphQL · WS| GW["Go Edge Gateway (gateway-go :8080)<br/>In-Process L1: Adaptive Coraza PL1→PL2/3 + JA4/JA4H<br/>In-Process L2: Go 22-Feat Pure ML (5.6µs) + OpenAPI + BOLA"]
     Clients -.->|Mesh Mode| Envoy["Envoy / Istio / APISIX<br/>148 KB TinyGo Proxy-WASM or ext_authz"]
     GW --> SVC["Protected Services (1..N)<br/>Node · Python ASGI/WSGI · Go · Java 17/Spring · Any HTTP App"]
-    SVC <-->|Zero-Code Auto-RASP (NODE_OPTIONS / aegis-run / -javaagent)<br/>Learned SQL AST Baseline + Process Guard| AppDB[("Service Databases<br/>Postgres / MySQL / SQLite")]
+    SVC <-->|"Zero-Code Auto-RASP · NODE_OPTIONS / aegis-run / -javaagent<br/>Learned SQL AST Baseline + Process Guard"| AppDB[("Service Databases<br/>Postgres / MySQL / SQLite")]
     SVC -.->|Silent Proxy for Trapped Clients| HP["Stateful OpenAPI Shadow Honeypot (:5000)<br/>Per-Attacker CRUD Isolation & Canaries"]
     eBPF["eBPF Sensors<br/>Falco · Tetragon"] -->|POST /api/v1/runtime/alerts| ENG
 
-    GW <-->|WS /ws/sdk: ML_MODEL_SYNC · SCHEMA_SYNC · RULE_DEPLOY<br/>Async Telemetry Stream| ENG["AegisOS Autonomous Engine (:9000)<br/>ML Training · Adaptive Immunity · OIDC/RBAC · Hash-Chained Audit"]
+    GW <-->|"WS /ws/sdk · ML_MODEL_SYNC · SCHEMA_SYNC · RULE_DEPLOY<br/>Async Telemetry Stream"| ENG["AegisOS Autonomous Engine (:9000)<br/>ML Training · Adaptive Immunity · OIDC/RBAC · Hash-Chained Audit"]
     SVC -->|Authenticated HTTP/WS<br/>AEGIS_SDK_API_KEY| ENG
     Envoy -->|POST /api/v1/ext_authz| ENG
     HP -->|Authenticated Forensics<br/>AEGIS_HONEYPOT_API_KEY| ENG

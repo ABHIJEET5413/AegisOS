@@ -10,9 +10,20 @@ const PUBLIC = path.join(__dirname, 'public');
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 const SITE_URL = (process.env.SITE_URL || 'https://abhijeet5413.github.io/AegisOS').replace(/\/$/, '');
+const SITE_PATH = new URL(`${SITE_URL}/`).pathname.replace(/\/?$/, '/');
 const REPO_URL = 'https://github.com/ABHIJEET5413/AegisOS';
 const VERSION = '7.0.0';
 const TODAY = new Date().toISOString().slice(0, 10);
+
+const SAME_AS_URLS = [
+  REPO_URL,
+  'https://www.npmjs.com/package/aegis-sdk-node',
+  'https://pypi.org/project/aegis-sdk-python/',
+  'https://pypi.org/project/aegis-os-cli/',
+  'https://pkg.go.dev/github.com/ABHIJEET5413/AegisOS/gateway-go',
+  'https://pkg.go.dev/github.com/ABHIJEET5413/AegisOS/sdk/go',
+  'https://artifacthub.io/packages/search?ts_query_web=aegis-os',
+];
 
 function escHtml(s) {
   return String(s)
@@ -108,14 +119,14 @@ function codeBlock(label, code) {
   return `<div class="code-wrap"><div class="code-head"><span>${escHtml(label)}</span><button class="copy-btn" type="button">Copy</button></div><pre><code>${escHtml(code.trim())}</code></pre></div>`;
 }
 
-function renderLayout({ route, title, description, keywords, body, extraJsonLd = null, extraJs = '' }) {
+function renderLayout({ route, title, description, keywords, breadcrumbLabel = '', body, extraJsonLd = null, extraJs = '' }) {
   const canonical = `${SITE_URL}${route === '/' ? '/' : route}`;
-  const ogImage = `${SITE_URL}/og-card.svg`;
+  const ogImage = `${SITE_URL}/og-card.png`;
   const basePrefix = route === '/' ? './' : '../';
 
-  const softwareJsonLd = {
-    '@context': 'https://schema.org',
+  const softwareNode = {
     '@type': 'SoftwareApplication',
+    '@id': `${SITE_URL}/#software`,
     name: 'AegisOS',
     alternateName: 'AegisOS Autonomous Cyber-Immune & Self-Healing Platform',
     applicationCategory: 'SecurityApplication',
@@ -127,11 +138,65 @@ function renderLayout({ route, title, description, keywords, body, extraJsonLd =
     url: `${SITE_URL}/`,
     downloadUrl: REPO_URL,
     codeRepository: REPO_URL,
+    image: ogImage,
     programmingLanguage: ['Python', 'JavaScript', 'TypeScript', 'Go', 'Java'],
     description:
       'Open-source autonomous cyber-immune WAF (in-process Coraza v3 + OWASP CRS v4 with Adaptive PL1->PL2/PL3 escalation, Go in-process 22-feature Pure ML + OpenAPI + BOLA, JA4/JA4H TLS fingerprinting), zero-code auto-RASP agents, TinyGo Proxy-WASM, OIDC/RBAC & hash-chained audit logs, and self-healing API gateway.',
+    sameAs: SAME_AS_URLS,
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
   };
+
+  // Per Google Search Central guidelines, place WebSite structured data on the homepage only
+  // so Google unambiguously assigns "AegisOS" as the Site Name.
+  const structuredData =
+    extraJsonLd ||
+    (route === '/'
+      ? {
+          '@context': 'https://schema.org',
+          '@graph': [
+            {
+              '@type': 'WebSite',
+              '@id': `${SITE_URL}/#website`,
+              name: 'AegisOS',
+              alternateName: ['AegisOS WAF', 'AegisOS Autonomous WAF'],
+              url: `${SITE_URL}/`,
+              inLanguage: 'en',
+              publisher: { '@id': `${SITE_URL}/#software` },
+            },
+            softwareNode,
+          ],
+        }
+      : {
+          '@context': 'https://schema.org',
+          '@graph': [
+            {
+              '@type': 'WebPage',
+              '@id': `${canonical}#webpage`,
+              url: canonical,
+              name: title,
+              description,
+              inLanguage: 'en',
+              isPartOf: { '@id': `${SITE_URL}/#website` },
+            },
+            {
+              '@type': 'BreadcrumbList',
+              itemListElement: [
+                {
+                  '@type': 'ListItem',
+                  position: 1,
+                  name: 'AegisOS',
+                  item: `${SITE_URL}/`,
+                },
+                {
+                  '@type': 'ListItem',
+                  position: 2,
+                  name: breadcrumbLabel || title,
+                  item: canonical,
+                },
+              ],
+            },
+          ],
+        });
 
   const navItems = [
     ['/', 'Home'],
@@ -160,19 +225,32 @@ function renderLayout({ route, title, description, keywords, body, extraJsonLd =
   <meta name="description" content="${escHtml(description)}" />
   <meta name="keywords" content="${escHtml(keywords)}" />
   <meta name="robots" content="index, follow" />
+  <meta name="theme-color" content="#050814" />
+  <meta name="application-name" content="AegisOS" />
+  <meta name="apple-mobile-web-app-title" content="AegisOS" />
   <link rel="canonical" href="${escHtml(canonical)}" />
-  <link rel="icon" type="image/svg+xml" href="${basePrefix}favicon.svg" />
+  <link rel="icon" type="image/png" sizes="48x48" href="${SITE_PATH}favicon-48x48.png" />
+  <link rel="icon" type="image/png" sizes="96x96" href="${SITE_PATH}favicon-96x96.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="${SITE_PATH}icon-192.png" />
+  <link rel="icon" href="${SITE_PATH}favicon.ico" sizes="48x48" />
+  <link rel="icon" type="image/svg+xml" href="${SITE_PATH}favicon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="${SITE_PATH}apple-touch-icon.png" />
+  <link rel="manifest" href="${SITE_PATH}site.webmanifest" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="AegisOS" />
   <meta property="og:title" content="${escHtml(title)}" />
   <meta property="og:description" content="${escHtml(description)}" />
   <meta property="og:url" content="${escHtml(canonical)}" />
   <meta property="og:image" content="${escHtml(ogImage)}" />
+  <meta property="og:image:type" content="image/png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="AegisOS v7.0 — Open-Source Autonomous WAF, In-Process Go ML, Auto-RASP &amp; Self-Healing Platform" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="${escHtml(title)}" />
   <meta name="twitter:description" content="${escHtml(description)}" />
   <meta name="twitter:image" content="${escHtml(ogImage)}" />
-  <script type="application/ld+json">${JSON.stringify(extraJsonLd || softwareJsonLd)}</script>
+  <script type="application/ld+json">${JSON.stringify(structuredData)}</script>
   <style>${STYLES}</style>
 </head>
 <body>
@@ -214,21 +292,21 @@ const unseenRaw = readOptional('benchmarks/unseen_scorecard.md').trim();
 const PAGES = [
   {
     route: '/',
-    title: 'AegisOS — Open-Source Autonomous WAF, Shadow Honeypot & Self-Healing API Gateway',
+    title: 'AegisOS — Open-Source Autonomous WAF & Edge Gateway',
     description:
-      'Protect any web app or API in 60 seconds with Zero-Code Edge Gateway Mode or 3-line Node.js, Python (FastAPI/Flask/Django) & Go SDKs. 36 OWASP rules + 22-feature pure ML + OpenAPI shadow honeypot + Kubernetes self-healing.',
+      'AegisOS is an open-source autonomous WAF & zero-code edge gateway with Coraza CRS v4, 5.6µs Go ML, Auto-RASP, shadow honeypot & Kubernetes self-healing.',
     keywords:
-      'open source WAF, self-healing API gateway, Node.js Express WAF middleware, FastAPI security middleware, Go HTTP WAF, OpenAPI shadow honeypot, Kubernetes self-healing security, MAPE-K, adaptive immunity',
+      'AegisOS WAF, open-source autonomous WAF, zero-code edge gateway, self-healing API gateway, Coraza CRS v4, Node.js Express WAF middleware, FastAPI security middleware, Go HTTP WAF, TinyGo Proxy-WASM, OpenAPI shadow honeypot, Auto-RASP, Kubernetes self-healing security',
     body: `
 <section class="hero">
   <div class="container">
     <span class="pill">OPEN SOURCE · MIT · v${VERSION} · ZERO PAID APIS</span>
-    <h1>The Autonomous <span class="grad">Cyber-Immune &amp; Self-Healing</span> Platform for Web Apps &amp; APIs</h1>
+    <h1>AegisOS — Open-Source <span class="grad">Autonomous WAF</span> &amp; Zero-Code Edge Gateway</h1>
     <p class="lead">
-      Drop AegisOS in front of <strong>any</strong> backend in 60 seconds using <strong>Zero-Code Edge Gateway Mode</strong>
-      (Java, Rust, PHP, Ruby, .NET) or 3-line middleware SDKs for <strong>Node.js, Python &amp; Go</strong>.
-      Defend against OWASP &amp; zero-day attacks, trap attackers inside a dynamic OpenAPI Shadow Honeypot, hot-push ReDoS-safe
-      auto-rules, auto-scale replicas, and self-heal crashed containers — autonomously.
+      Drop the <strong>AegisOS WAF</strong> in front of <strong>any</strong> backend in 60 seconds with our
+      <strong>Zero-Code Edge Gateway</strong> (Go + Adaptive Coraza CRS v4 + 5.6µs Go ML/OpenAPI/BOLA + JA4 TLS),
+      a <strong>147.9 KB TinyGo Proxy-WASM</strong> filter for Envoy, or zero-code Auto-RASP &amp; 3-line SDKs for
+      <strong>Node.js, Python, Go &amp; Java 17/Spring Boot</strong> — with stateful Shadow Honeypot deception and Kubernetes self-healing.
     </p>
     <div class="cta-row">
       <a class="btn btn-primary" href="./playground/">Try Interactive Playground ($0 In-Browser)</a>
@@ -248,8 +326,8 @@ const PAGES = [
 
 <section id="quickstart" class="block">
   <div class="container">
-    <h2>60-Second Quickstart</h2>
-    <p style="color:var(--muted);margin-bottom:20px">Choose Zero-Code Edge Protection or attach a native 3-line middleware SDK.</p>
+    <h2>60-Second Zero-Code Edge Gateway &amp; SDK Quickstart</h2>
+    <p style="color:var(--muted);margin-bottom:20px">Protect any app with our zero-code edge gateway or attach a native 3-line middleware SDK.</p>
     <div data-tab-group>
       <div class="tabs" role="tablist">
         <button class="tab-btn active" data-tab="zerocode" type="button">Zero-Code Gateway</button>
@@ -345,12 +423,12 @@ helm upgrade --install aegis deploy/helm/aegis-os \\
 
 <section class="block">
   <div class="container">
-    <h2>Four Autonomous MAPE-K Pillars</h2>
+    <h2>Four Autonomous MAPE-K Pillars of AegisOS WAF</h2>
     <div class="grid-4">
-      <div class="card"><h3>1. Active Cyber-Immune Defense</h3><p>Single-pass canonicalizer (triple URL, HTML5, UTF-7, overlong UTF-8, Base64), O(n) SQLi/XSS tokenizer, 36 ReDoS-safe OWASP rules, 22-feature pure ML, threat-intel CIDR feeds, and an OpenAPI Shadow Honeypot that extracts &amp; hot-pushes permanent rules.</p></div>
+      <div class="card"><h3>1. Active Cyber-Immune Defense</h3><p>In-process Adaptive Coraza CRS v4 (PL1→PL2/PL3), JA4/JA4H TLS fingerprinting, 5.6µs Go 22-feature pure ML, OpenAPI 3.x &amp; BOLA guards, O(n) SQLi/XSS tokenizer, and a Stateful Shadow Honeypot that hot-pushes ReDoS-safe rules.</p></div>
       <div class="card"><h3>2. Autonomous Auto-Scaling</h3><p>Detects sustained CPU or RPS spikes per service, enables emergency response caching across SDKs/Gateway, scales Docker/Kubernetes/Webhook replicas with anti-thrashing cooldowns, and scales back down cleanly.</p></div>
-      <div class="card"><h3>3. Autonomous Self-Healing</h3><p>Monitors active replica health probes and SDK crash hooks, captures failing container/Pod logs, evicts and replaces unhealthy replicas, and tracks real Mean Time To Recovery (MTTR).</p></div>
-      <div class="card"><h3>4. Performance &amp; DB Health</h3><p>Tracks normalized-route p95/p99 latency, applies safe Cache-Control/Vary HTTP caching without leaking private responses, rate-limits abusive scrapers, and surfaces slow Postgres/MySQL/SQLite queries.</p></div>
+      <div class="card"><h3>3. Autonomous Self-Healing</h3><p>Monitors active replica health probes, eBPF Falco/Tetragon alerts, and Auto-RASP anomalies, captures failing container/Pod logs, evicts and replaces unhealthy replicas, and tracks real Mean Time To Recovery (MTTR).</p></div>
+      <div class="card"><h3>4. Performance &amp; DB Health</h3><p>Tracks normalized-route p95/p99 latency, applies safe Cache-Control/Vary HTTP caching without leaking private responses, rate-limits abusive scrapers, and surfaces slow Postgres/MySQL/SQLite queries alongside Learned SQL AST RASP.</p></div>
     </div>
   </div>
 </section>
@@ -358,9 +436,10 @@ helm upgrade --install aegis deploy/helm/aegis-os \\
   },
   {
     route: '/playground/',
-    title: 'Interactive Browser Security Playground ($0 Zero-Server) — AegisOS v7.0',
+    breadcrumbLabel: 'Playground',
+    title: 'AegisOS Playground — Free In-Browser WAF Tester',
     description:
-      'Try AegisOS v7.0 live in your browser with zero backend servers: multi-pass WAF canonicalizer, Learned SQL AST Baseline RASP, GraphQL AST complexity guard, and Positive-Security OpenAPI 3.x mass-assignment validator.',
+      'Test AegisOS WAF live in your browser for free: multi-pass canonicalizer, SQL AST RASP, GraphQL complexity guard & OpenAPI 3.x validator.',
     keywords:
       'interactive WAF playground, SQL AST RASP demo, GraphQL security tester, OpenAPI schema validator playground, OWASP canonicalizer demo',
     body: PLAYGROUND_HTML,
@@ -368,9 +447,10 @@ helm upgrade --install aegis deploy/helm/aegis-os \\
   },
   {
     route: '/architecture/',
-    title: 'Architecture & MAPE-K Control Loop — AegisOS v7.0',
+    breadcrumbLabel: 'Architecture',
+    title: 'Architecture & MAPE-K Control Loop | AegisOS',
     description:
-      'Deep dive into AegisOS v7.0 MAPE-K architecture: Go Edge Gateway with Adaptive Coraza WAF v3 + OWASP CRS v4 (PL1->PL3), In-Process Go 22-feature Pure ML + OpenAPI + BOLA + JA4/JA4H + HTTP/3 QUIC, 148 KB TinyGo Proxy-WASM filter, Zero-Code Auto-RASP, OIDC/RBAC & hash-chained audit logs, Stateful Shadow Honeypot, and multi-service orchestrators.',
+      'Explore the AegisOS v7.0 MAPE-K architecture: Go Edge Gateway, adaptive Coraza CRS v4, pure 22-feature ML, JA4 TLS, TinyGo WASM & stateful honeypot.',
     keywords:
       'MAPE-K architecture, self-healing API architecture, OpenAPI shadow honeypot, IsolationForest anomaly detection, ReDoS safe WAF, multi-service gateway',
     body: `
@@ -425,9 +505,10 @@ Clients ──▶ Multi-Service Streaming Gateway (:8080) [Optional Zero-Code Ed
   },
   {
     route: '/benchmarks/',
-    title: 'Empirical Benchmarks, GoTestWAF Full-Protocol & 3-Mode Unseen OWASP CRS v4 — AegisOS v7.0',
+    breadcrumbLabel: 'Benchmarks',
+    title: 'WAF Benchmarks & GoTestWAF 96.18% | AegisOS',
     description:
-      'Live measured Go In-Process Full Stack (Coraza Adaptive PL + Go 22-feat Pure ML + OpenAPI + BOLA + JA4) vs Fast-Path vs Node gateway, 4-layer scientifically honest benchmarks, full-protocol wallarm/gotestwaf, and 3-mode unseen OWASP CRS v4 regression corpus for AegisOS v7.0.',
+      'Verified AegisOS v7.0 benchmarks: 96.18% GoTestWAF (100% API, 0% FP), 60.1% unseen OWASP CRS v4 recall, 2,428 req/s Go edge & 5.6µs in-process ML.',
     keywords:
       'GoTestWAF benchmark, OWASP CRS benchmark, Coraza WAF benchmark, Go reverse proxy WAF benchmark, open source WAF accuracy, IsolationForest false positive rate, JA4 TLS fingerprinting',
     body: `
@@ -473,9 +554,10 @@ Clients ──▶ Multi-Service Streaming Gateway (:8080) [Optional Zero-Code Ed
   },
   {
     route: '/compare/',
-    title: 'AegisOS vs Coraza, SafeLine, CrowdSec, open-appsec, ModSecurity & Cloudflare',
+    breadcrumbLabel: 'Compare',
+    title: 'AegisOS vs Coraza, ModSecurity & Cloudflare WAF',
     description:
-      'Objective technical comparison of AegisOS against Coraza, SafeLine, CrowdSec, open-appsec, ModSecurity, and Cloudflare WAF across deployment modes, honeypot deception, self-healing, auto-scaling, and licensing.',
+      'Compare AegisOS WAF vs Coraza, ModSecurity, SafeLine, CrowdSec, open-appsec & Cloudflare across Auto-RASP, honeypots, ML, self-healing & license.',
     keywords:
       'AegisOS vs ModSecurity, AegisOS vs Coraza, AegisOS vs SafeLine, AegisOS vs CrowdSec, open source Cloudflare alternative, WAF comparison',
     body: `
@@ -524,9 +606,10 @@ Clients ──▶ Multi-Service Streaming Gateway (:8080) [Optional Zero-Code Ed
   },
   {
     route: '/deployment/',
-    title: 'Production Deployment Guide (In-Process Go Edge, TinyGo Proxy-WASM, Auto-RASP, Docker & Helm) — AegisOS v7.0',
+    breadcrumbLabel: 'Deployment',
+    title: 'Deploy AegisOS — Docker, Kubernetes & Proxy-WASM',
     description:
-      'Deploy AegisOS v7.0 in production using the aegis CLI, Go Edge Gateway (Adaptive Coraza CRS v4 + Go Pure ML + JA4 + HTTP/3 QUIC), TinyGo Proxy-WASM filter, Envoy ext_authz, Docker Compose, or the hardened Kubernetes Helm chart.',
+      'Deploy AegisOS v7.0 with Docker Compose, Kubernetes Helm, zero-code Go Edge Gateway, 148 KB TinyGo Proxy-WASM, Envoy ext_authz & the aegis CLI.',
     keywords:
       'AegisOS Kubernetes Helm, Docker Compose WAF, self-healing Kubernetes deployment, zero-code API gateway deployment',
     body: `
@@ -570,9 +653,10 @@ helm upgrade --install aegis deploy/helm/aegis-os \\
   },
   {
     route: '/security/',
-    title: 'Security Model, OIDC/RBAC, Tamper-Evident Audit Chain & Deterministic Fail-Mode — AegisOS v7.0',
+    breadcrumbLabel: 'Security',
+    title: 'Security Model, RBAC, OIDC & Audit | AegisOS',
     description:
-      'Fail-closed scoped control-plane authentication, anti-IP-spoofing right-to-left CIDR resolution, private-data-safe HTTP caching, ReDoS linear-time guarantee, and vulnerability disclosure policy.',
+      'AegisOS security model: fail-closed scoped keys, 4-role RBAC, RS256 OIDC/JWKS SSO, SHA-256 hash-chained audit logs, anti-spoofing & ReDoS guarantees.',
     keywords:
       'WAF security model, anti-IP spoofing middleware, safe HTTP response cache, ReDoS prevention, control plane isolation',
     body: `
